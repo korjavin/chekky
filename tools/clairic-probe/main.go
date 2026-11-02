@@ -17,31 +17,83 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 	"time"
 )
 
 type Sample struct {
-	ID       string    `json:"id"`
-	Images   []string  `json:"images"`
-	Expected *Document `json:"expected,omitempty"`
+	ID                string    `json:"id"`
+	Source            string    `json:"source"`
+	SourceKind        string    `json:"source_kind"`
+	Role              string    `json:"role"`
+	ReceivedAt        string    `json:"original_received_at"`
+	IntakeAt          string    `json:"corpus_intake_at,omitempty"`
+	UnresolvedFields  []string  `json:"unresolved_fields"`
+	ReferenceArtifact string    `json:"reference_artifact,omitempty"`
+	ReferenceSHA256   string    `json:"reference_sha256,omitempty"`
+	ReferenceDate     string    `json:"reference_date"`
+	SourceSHA256      string    `json:"source_sha256"`
+	ImageSHA256       []string  `json:"image_sha256"`
+	Features          []string  `json:"features"`
+	ItemCases         []string  `json:"item_cases"`
+	Images            []string  `json:"images"`
+	Expected          *Document `json:"expected,omitempty"`
 }
 type Manifest struct {
-	Approved  bool     `json:"approved_for_workers_ai"`
-	Synthetic bool     `json:"synthetic"`
-	Samples   []Sample `json:"samples"`
+	ExperimentID                 string   `json:"experiment_id"`
+	FrozenAt                     string   `json:"frozen_at"`
+	Seal                         string   `json:"seal_sha256"`
+	Synthetic                    bool     `json:"synthetic"`
+	AnnotationModel              string   `json:"annotation_model"`
+	AnnotationInstructionsSHA256 string   `json:"annotation_instructions_sha256"`
+	AnnotationRawSHA256          string   `json:"annotation_raw_sha256"`
+	LabelStatus                  string   `json:"label_status"`
+	SourceManifestSHA256         string   `json:"source_manifest_sha256,omitempty"`
+	LabelFrozenAt                string   `json:"label_frozen_at,omitempty"`
+	Samples                      []Sample `json:"samples"`
 }
 type Summary struct {
-	Contract            string `json:"contract"`
-	Synthetic           bool   `json:"synthetic"`
-	Samples             int    `json:"samples"`
-	Completed           int    `json:"completed"`
-	Failed              int    `json:"failed"`
-	Labeled             int    `json:"labeled"`
-	ExactDocuments      int    `json:"exact_documents"`
-	ReceiptDenominator  int    `json:"receipt_denominator"`
-	CorrectDateAndTotal int    `json:"correct_date_and_total"`
+	Contract                 string    `json:"contract"`
+	Synthetic                bool      `json:"synthetic"`
+	Samples                  int       `json:"samples"`
+	Completed                int       `json:"completed"`
+	Failed                   int       `json:"failed"`
+	Labeled                  int       `json:"labeled"`
+	ExactDocuments           int       `json:"exact_documents"`
+	ReceiptDenominator       int       `json:"receipt_denominator"`
+	CorrectDateAndTotal      int       `json:"correct_date_and_total"`
+	CorrectCurrency          int       `json:"correct_currency"`
+	NegativeControlsRejected int       `json:"negative_controls_without_header_success"`
+	Items                    ItemScore `json:"items"`
+	GatePassed               bool      `json:"gate_passed"`
+	DiagnosticTargetsMet     bool      `json:"diagnostic_targets_met"`
+	ValidHeaders             int       `json:"valid_headers"`
+	UnresolvedReferences     int       `json:"unresolved_references"`
+	LabeledDates             int       `json:"labeled_dates"`
+	LabeledTotals            int       `json:"labeled_totals"`
+	LabeledCurrencies        int       `json:"labeled_currencies"`
 }
+type Experiment struct {
+	StartedAt          string `json:"started_at"`
+	FinishedAt         string `json:"finished_at"`
+	Commit             string `json:"git_commit"`
+	Dirty              bool   `json:"git_dirty"`
+	GoVersion          string `json:"go_version"`
+	Renderer           string `json:"renderer"`
+	TokenKey           string `json:"token_key"`
+	AccountKey         string `json:"account_key"`
+	ManifestSHA256     string `json:"manifest_sha256"`
+	InputSchemaSHA256  string `json:"input_schema_sha256"`
+	OutputSchemaSHA256 string `json:"output_schema_sha256"`
+	Contract           string `json:"contract"`
+	Taxonomy           string `json:"taxonomy"`
+	Model              string `json:"model"`
+}
+
+const tokenKey = "secrets/chekky/cf-ai-token"
+const accountKey = "secrets/chekky/cf-account-id"
+
 type API struct {
 	client         *http.Client
 	token, account string
@@ -49,32 +101,66 @@ type API struct {
 
 func main() {
 	generate := flag.String("generate", "", "create synthetic PDF/PNG corpus and manifest in a new directory (requires pdftoppm)")
-	manifest := flag.String("manifest", "", "approved local manifest; image paths relative to manifest")
+	freeze := flag.String("freeze", "", "validate and freeze a private labeled manifest before any inference")
+	manifest := flag.String("manifest", "", "frozen local manifest; private sources stay outside git")
 	output := flag.String("private-output", "", "new private directory outside every git checkout; never stdout raw responses")
-	tokenKey := flag.String("token-key", "secrets/chekky/cf-ai-token", "existing stash token key; value read only into memory")
-	accountKey := flag.String("account-key", "secrets/chekky/cf-account-id", "stash account ID key; empty: require exactly one accessible account")
 	flag.Parse()
 	if *generate != "" {
 		if err := generateFixtures(*generate); err != nil {
-			fmt.Fprintln(os.Stderr, "synthetic generation failed (requires new output directory and pdftoppm)")
+			fmt.Fprintln(os.Stderr, safeError(err))
 			os.Exit(1)
 		}
 		fmt.Println("synthetic corpus generated")
+		return
+	}
+	if *freeze != "" {
+		if *output == "" {
+			fmt.Fprintln(os.Stderr, "private_output_required")
+			os.Exit(2)
+		}
+		if err := freezeManifest(*freeze, *output); err != nil {
+			fmt.Fprintln(os.Stderr, safeError(err))
+			os.Exit(1)
+		}
+		fmt.Println("corpus frozen; no inference performed")
 		return
 	}
 	if *manifest == "" || *output == "" {
 		flag.Usage()
 		os.Exit(2)
 	}
-	summary, err := run(*manifest, *output, *tokenKey, *accountKey)
+	summary, err := run(*manifest, *output)
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "probe prerequisite or contract failure; inspect private evidence if created")
+		fmt.Fprintln(os.Stderr, safeError(err))
 		os.Exit(1)
 	}
 	_ = json.NewEncoder(os.Stdout).Encode(summary)
-	if summary.Failed > 0 || summary.ExactDocuments < summary.Labeled {
+	if !summary.GatePassed {
 		os.Exit(1)
 	}
+}
+
+// Only constant diagnostic text is returned. Filesystem errors never reveal local paths.
+func safeError(err error) string {
+	var pathErr *os.PathError
+	if errors.As(err, &pathErr) {
+		if errors.Is(err, os.ErrExist) {
+			return "local_output_already_exists"
+		}
+		if errors.Is(err, os.ErrNotExist) {
+			return "local_path_missing"
+		}
+		return "local_file_io_failed"
+	}
+	var exitErr *exec.ExitError
+	if errors.As(err, &exitErr) {
+		return "external_command_failed"
+	}
+	var commandErr *exec.Error
+	if errors.As(err, &commandErr) {
+		return "required_command_unavailable"
+	}
+	return err.Error()
 }
 
 func privateDir(path string) error {
@@ -120,32 +206,15 @@ func stash(key string) (string, error) {
 	}
 	return s, nil
 }
-func newAPI(tokenKey, accountKey string) (*API, error) {
+func newAPI() (*API, error) {
 	token, err := stash(tokenKey)
 	if err != nil {
-		return nil, err
+		return nil, errors.New("token_stash_key_unavailable")
 	}
 	a := &API{token: token, client: &http.Client{Timeout: 120 * time.Second, Transport: &http.Transport{Proxy: nil}, CheckRedirect: func(*http.Request, []*http.Request) error { return errors.New("redirect refused") }}}
-	if accountKey != "" {
-		a.account, err = stash(accountKey)
-		if err != nil {
-			return nil, err
-		}
-	} else {
-		b, status, err := a.http("GET", "https://api.cloudflare.com/client/v4/accounts?per_page=50", nil)
-		if err != nil || status != 200 {
-			return nil, errors.New("account lookup unavailable")
-		}
-		var accounts struct {
-			Success bool `json:"success"`
-			Result  []struct {
-				ID string `json:"id"`
-			} `json:"result"`
-		}
-		if json.Unmarshal(b, &accounts) != nil || !accounts.Success || len(accounts.Result) != 1 {
-			return nil, errors.New("explicit account stash key required")
-		}
-		a.account = accounts.Result[0].ID
+	a.account, err = stash(accountKey)
+	if err != nil {
+		return nil, errors.New("account_stash_key_unavailable")
 	}
 	if !regexp.MustCompile(`^[a-fA-F0-9]{32}$`).MatchString(a.account) {
 		return nil, errors.New("invalid account ID")
@@ -203,6 +272,9 @@ func (a *API) call(dir, pass string, request Request) (Result, error) {
 		return result, errors.New("invalid Workers AI envelope")
 	}
 	result = envelope.Result
+	if err = writeJSON(dir, pass+"-usage.json", result.Usage); err != nil {
+		return result, err
+	}
 	return result, checkedResult(result)
 }
 func loadImages(base string, paths []string) ([]EmbeddedImage, []string, error) {
@@ -240,28 +312,35 @@ func loadImages(base string, paths []string) ([]EmbeddedImage, []string, error) 
 	}
 	return images, hashes, nil
 }
-func run(manifestPath, output, tokenKey, accountKey string) (Summary, error) {
+func run(manifestPath, output string) (Summary, error) {
 	summary := Summary{Contract: contractVersion}
 	b, err := os.ReadFile(manifestPath)
 	if err != nil {
 		return summary, err
 	}
 	var manifest Manifest
-	if json.Unmarshal(b, &manifest) != nil || !manifest.Approved || len(manifest.Samples) == 0 {
-		return summary, errors.New("approved manifest required")
+	if json.Unmarshal(b, &manifest) != nil {
+		return summary, errors.New("malformed_manifest")
 	}
-	seen := map[string]bool{}
-	for _, sample := range manifest.Samples {
-		if !regexp.MustCompile(`^[a-zA-Z0-9_-]{1,64}$`).MatchString(sample.ID) || seen[sample.ID] {
-			return summary, errors.New("invalid or repeated sample ID")
-		}
-		seen[sample.ID] = true
+	if err = validateFrozen(manifest); err != nil {
+		return summary, err
 	}
 	if err = privateDir(output); err != nil {
 		return summary, err
 	}
-	api, err := newAPI(tokenKey, accountKey)
+	meta := experiment(b)
+	if err = writeJSON(output, "experiment.json", meta); err != nil {
+		return summary, err
+	}
+	if !manifest.Synthetic && (meta.Dirty || meta.Commit == "unavailable") {
+		return summary, errors.New("scored_run_requires_clean_committed_code")
+	}
+	if err = writeJSON(output, "frozen-manifest.json", manifest); err != nil {
+		return summary, err
+	}
+	api, err := newAPI()
 	if err != nil {
+		_ = writeJSON(output, "failure.json", map[string]string{"error": safeError(err)})
 		return summary, err
 	}
 	summary.Synthetic = manifest.Synthetic
@@ -273,36 +352,67 @@ func run(manifestPath, output, tokenKey, accountKey string) (Summary, error) {
 		}
 		if sample.Expected != nil {
 			summary.Labeled++
-			if sample.Expected.Classification == "receipt" {
+			summary.UnresolvedReferences += len(sample.UnresolvedFields)
+			if sample.Expected.Date != nil && !unresolved(sample, "date") {
+				summary.LabeledDates++
+			}
+			if sample.Expected.Total != nil && !unresolved(sample, "total") {
+				summary.LabeledTotals++
+			}
+			if sample.Expected.Currency != nil && !unresolved(sample, "currency") {
+				summary.LabeledCurrencies++
+			}
+			if sample.Role == "legible" {
 				summary.ReceiptDenominator++
 			}
 		}
 		document, probeErr := probeSample(api, filepath.Dir(manifestPath), dir, sample)
 		if probeErr != nil {
 			summary.Failed++
-			if err = writeJSON(dir, "failure.json", map[string]string{"error": probeErr.Error()}); err != nil {
+			if err = writeJSON(dir, "failure.json", map[string]string{"error": safeError(probeErr)}); err != nil {
 				return summary, err
 			}
 			continue
 		}
 		summary.Completed++
+		if document.HeaderStatus == "success" {
+			summary.ValidHeaders++
+		}
 		if err = writeJSON(dir, "document.json", document); err != nil {
 			return summary, err
 		}
 		if sample.Expected != nil {
 			exact, both := compare(*sample.Expected, document)
+			both = both && !unresolved(sample, "date") && !unresolved(sample, "total")
 			if exact {
 				summary.ExactDocuments++
 			}
 			if both {
 				summary.CorrectDateAndTotal++
 			}
+			if sample.Role == "legible" && sample.Expected.Currency != nil && !unresolved(sample, "currency") && equalString(sample.Expected.Currency, document.Currency) {
+				summary.CorrectCurrency++
+			}
+			if sample.Role != "legible" && document.HeaderStatus != "success" {
+				summary.NegativeControlsRejected++
+			}
+			if len(sample.Expected.Items) > 0 {
+				summary.Items.add(evaluateItems(sample.Expected.Items, document))
+			}
 			if err = writeJSON(dir, "evaluation.json", map[string]bool{"exact_document": exact, "correct_date_and_total": both}); err != nil {
 				return summary, err
 			}
 		}
 	}
-	if err = writeJSON(output, "summary.json", summary); err != nil {
+	summary.DiagnosticTargetsMet = summary.CorrectDateAndTotal >= 9 && summary.CorrectCurrency == 10
+	// Owner 12085: scores are diagnostic. A usable live header contract, not quality,
+	// is the integration prerequisite. Unverified item candidates remain partial/null.
+	summary.GatePassed = !manifest.Synthetic && summary.Completed == 10 && summary.ValidHeaders > 0
+	meta.FinishedAt = time.Now().UTC().Format(time.RFC3339Nano)
+	if err = writeJSON(output, "summary.json", struct {
+		Summary    Summary    `json:"summary"`
+		Experiment Experiment `json:"experiment"`
+	}{summary, meta}); err != nil {
 		return summary, err
 	}
 	return summary, nil
@@ -315,25 +425,45 @@ func probeSample(api *API, base, dir string, sample Sample) (Document, error) {
 	if err = writeJSON(dir, "provenance.json", map[string]any{"sha256": hashes, "contract": contractVersion, "taxonomy": taxonomyVersion, "model": model, "input_schema_sha256": inputSchemaSHA256, "output_schema_sha256": outputSchemaSHA256}); err != nil {
 		return Document{}, err
 	}
-	first, err := api.call(dir, "discovery", discovery(images))
+	if !equalHashes(hashes, sample.ImageSHA256) {
+		return Document{}, errors.New("frozen_image_hash_mismatch")
+	}
+	first, err := api.call(dir, "discovery", discovery(images, sample.ReferenceDate))
 	if err != nil {
 		return Document{}, err
 	}
-	// Convert once to enforce classification and boundary gates before any second pass.
+	// Validate header fields first; item quality never changes the header status.
 	preliminary, preErr := convert(first, nil)
 	if preErr == nil {
 		return preliminary, nil
 	}
 	if !errors.Is(preErr, errRowsPassMissing) {
-		return Document{}, preErr
+		return preliminary, preErr
 	}
 	rows, err := discoverRows(first)
 	if err != nil {
 		return Document{}, err
 	}
-	second, err := api.call(dir, "rows", rowRequest(images, rows))
+	second, err := api.call(dir, "rows", rowRequest(images, sample.ReferenceDate, rows))
 	if err != nil {
-		return Document{}, err
+		preliminary.ItemStatus = "provider_error"
+		preliminary.ItemError = safeError(err)
+		return preliminary, nil
 	}
 	return convert(first, &second)
+}
+
+func experiment(manifest []byte) Experiment {
+	commit, err := exec.Command("git", "rev-parse", "HEAD").Output()
+	if err != nil {
+		commit = []byte("unavailable")
+	}
+	renderer, err := exec.Command("pdftoppm", "-v").CombinedOutput()
+	rendererVersion := "unavailable"
+	if err == nil {
+		rendererVersion = strings.SplitN(string(renderer), "\n", 2)[0]
+	}
+	sum := sha256.Sum256(manifest)
+	status, statusErr := exec.Command("git", "status", "--porcelain").Output()
+	return Experiment{StartedAt: time.Now().UTC().Format(time.RFC3339Nano), Commit: strings.TrimSpace(string(commit)), Dirty: statusErr != nil || len(status) > 0, GoVersion: runtime.Version(), Renderer: rendererVersion, TokenKey: tokenKey, AccountKey: accountKey, ManifestSHA256: hex.EncodeToString(sum[:]), InputSchemaSHA256: inputSchemaSHA256, OutputSchemaSHA256: outputSchemaSHA256, Contract: contractVersion, Taxonomy: taxonomyVersion, Model: model}
 }

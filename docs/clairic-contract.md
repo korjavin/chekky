@@ -1,185 +1,201 @@
-# Clairic contract experiment — live gate BLOCKED
+# Clairic typed contract probe
 
-Status as of 2026-11-02: **candidate contract only; not proven feasible**. Seven
-synthetic image requests reached Workers AI but all failed authentication. No
-successful extraction response, row association, category accuracy, private-sample
-accuracy, or receipt boundary behavior has been observed. Downstream application
-work must keep this gate open. Local parser tests are not model evidence.
+Status, 2026-11-02: authenticated synthetic calls demonstrate the header API.
+PM's ten-camera-image provisional reference labels are frozen; scored inference
+is next. This document does not claim private-corpus agreement or verified
+accuracy yet. Owner revision 12085, reflected in ck-00h.2, supersedes the earlier
+Telegram-photo/10+2 gate. Use the ten supplied camera JPEGs as-is. No extra
+uploads, Telegram export, screenshot/PDF or currency collection is required.
 
-Prerequisites: a stash token with Workers AI access and an approved, labeled
-representative corpus outside git. The corpus must explicitly be approved for
-upload to Workers AI. Do not substitute unrelated private files. The owner’s
-month acceptance remains separate: at least 90% of receipts must have both exact
-total and document date, including failed extractions in the denominator.
+Completion requires a real run on those ten, retained private raw evidence, and
+a usable typed contract. Report ≥9/10 matching total AND date and 10/10 matching
+currency as diagnostic targets. Low agreement does not block integration under
+the revised decision. Unavailable, all-null or malformed model output is a
+technical blocker. This probe cannot establish compressed-photo quality or close
+the separate real-month qualification.
 
-## Official interface checked
+## Primary interface and versions
 
-Primary sources checked on 2026-11-02:
-
-- [Clairic model and REST example](https://developers.cloudflare.com/workers-ai/models/clairic/).
-- [Input JSON schema](https://developers.cloudflare.com/workers-ai/models/clairic/schema-input.json).
-- [Output JSON schema](https://developers.cloudflare.com/workers-ai/models/clairic/schema-output.json).
-
-The endpoint is `POST /client/v4/accounts/{account_id}/ai/run/@cf/cloudflare/clairic`.
-It uses bearer authentication and typed `fields`, not chat messages. Images are
-embedded PNG/JPEG/WebP: at most four, each at most 4 MiB, together at most 8 MiB;
-the JSON body limit is 16 MiB. Render PDFs locally first. Primitive lists accept
-text, numbers, or dates; object lists have no documented support. Text answers
-refer to source spans. Request `options.return_state_text` to retain the indexed
-text when images supply the source. Consume `answers.<field>.value`, including
-null; never substitute `guess` or interpret confidence as measured accuracy.
-Reject truncated results. These are documented properties, not live findings.
-
-## Version pins and reproducibility
+Checked on 2026-11-02: [model/REST documentation](https://developers.cloudflare.com/workers-ai/models/clairic/),
+[input schema](https://developers.cloudflare.com/workers-ai/models/clairic/schema-input.json),
+[output schema](https://developers.cloudflare.com/workers-ai/models/clairic/schema-output.json).
+The endpoint is `POST /client/v4/accounts/{account_id}/ai/run/@cf/cloudflare/clairic`
+with bearer authentication. Request typed fields, not chat messages. Embed
+PNG/JPEG/WebP images: at most four, each ≤4 MiB, together ≤8 MiB; body ≤16 MiB.
+Lists contain primitive text/number/date values. Text can be a source span;
+`return_state_text` requests its indexed text. Consume `value`, never substitute
+`guess`; confidence is not accuracy. Reject malformed or truncated headers.
 
 | Component | Pin |
 | --- | --- |
-| Model endpoint | `@cf/cloudflare/clairic` |
-| Request selector | `clairic` |
-| Instructions and conversion | `clairic-row-v1-candidate` in `tools/clairic-probe/contract.go` |
-| Categories | `chekky-categories-v1` |
+| Endpoint / selector | `@cf/cloudflare/clairic` / `clairic` |
+| Current instructions/conversion | `clairic-row-v3-candidate` |
+| Taxonomy | `chekky-categories-v1` |
 | Input schema SHA-256 | `a7eb576906972ac78abf2849f9d036ac60e3aff0f5ffb43d9bcfd27883b9443d` |
 | Output schema SHA-256 | `036154181988f7b160a291b71e9b8eeddebb948d4de84937fc47f739eaf0d459` |
 
-The preview endpoint has no immutable model revision in the checked interface.
-The schema digests pin the observed bytes; they do not freeze the hosted model.
-Record the git commit, execution date, source hashes, exact request instructions,
-and every raw response for each experiment. Recheck the primary schemas and bump
-the candidate version on instruction/schema/conversion changes before acceptance.
+No immutable hosted model revision is exposed by the checked interface. The
+digests pin observed schema bytes, not the hosted model. Recheck the primary
+schemas and version instruction/conversion changes. Every experiment stores
+UTC start/end time, git commit and dirty status, Go/Poppler versions, stash key
+names, manifest/schema/source hashes, reference dates, exact requests, raw
+responses, HTTP status and response usage (including passes/schema tokens).
+Scored private runs require clean committed code. The exact instructions live
+in `tools/clairic-probe/contract.go` and the private request files.
 
-The probe is a standalone Go 1.22 module with no Go dependencies. It creates
-deterministic ASCII PDF sources, rendered locally by Poppler `pdftoppm -png -r
-100` (observed renderer: Poppler 24.02.0). Record `pdftoppm -v` when comparing image hashes across renderer versions.
-Synthetic sources and expectations are defined in `fixtures.go`; no private
-source or raw response belongs in this repository.
+## Run and freeze
 
-From `tools/clairic-probe`:
+The standalone Go 1.22 module has no Go dependencies. From
+`tools/clairic-probe`:
 
 ```sh
 go build ./...
-go test ./...
+go test -race ./...
 go vet ./...
-go run . -generate "$CORPUS_DIR"
-go run . -manifest "$CORPUS_DIR/manifest.json" -private-output "$EVIDENCE_DIR"
+go run . -freeze "$PRIVATE_MANIFEST" -private-output "$FROZEN_DIR"
+go run . -manifest "$FROZEN_DIR/frozen-manifest.json" -private-output "$RUN_DIR"
 ```
 
-Both directories must be new directories with existing parents, outside all git
-checkouts. The probe creates them with mode 0700 and JSON/PDF evidence with mode
-0600. Secrets are read from stash into memory through `kv`, never flags carrying
-values, files, terminal output, or CI. Default stash keys are
-`secrets/chekky/cf-ai-token` and `secrets/chekky/cf-account-id`; `-token-key` and
-`-account-key` select existing stash keys. An explicitly empty account key asks
-the API for exactly one accessible account. Redirects and HTTP proxies are
-disabled. No Telegram calls or production deployment occur.
+Freeze performs no inference. It checks the predeclared corpus and labels,
+resolves local source/image paths, hashes all bytes, computes and persists
+`reference_date`, and seals the manifest. The run checks the seal and every
+source/image hash before its first provider call. A changed corpus or labels
+needs a new recorded experiment; never replace difficult cases after scoring.
+Each camera source must equal its sole inference image byte-for-byte. One
+attachment is one document. There is no cross-photo joining or splitting.
+Multi-page PDF rendering belongs to the downstream preprocessor; synthetic PDF
+rendering here is only regression tooling.
 
-A private manifest has `approved_for_workers_ai: true`, `synthetic: false`, and a
-`samples` array. Each entry has an opaque `id`, `images` paths relative to the
-manifest (or absolute paths), and an `expected` document. Approval applies to
-every listed image; this flag records approval, it does not obtain it. Labels
-must be supplied by the corpus owner. See the generated synthetic manifest for
-the exact document shape. Unlabeled cases are counted as samples but cannot
-establish accuracy. Nothing from the manifest is printed.
+All output directories must be new, have existing parents, and sit outside any
+git checkout (including symlinked parents). Directories are 0700, evidence files
+0600. Only aggregate counts and safe constant diagnostics go to the terminal;
+filesystem paths and source content are omitted. Raw samples, labels, annotation
+responses and provider outputs stay private and outside git/CI.
 
-## Candidate two-pass request
+The only credential keys read are `secrets/chekky/cf-ai-token` and
+`secrets/chekky/cf-account-id`, through `kv` into process memory. There is no
+account discovery, broad-token fallback, redirect following or HTTP proxy.
+No Telegram or deployment operation is part of the probe.
 
-Every request has exactly this outer shape (image bytes omitted here):
+The private manifest contains:
 
-```json
-{
-  "model": "clairic",
-  "state": "",
-  "images": [{"content_type": "image/png", "base64": "<local image bytes>"}],
-  "fields": {"merchant": {"type": "text", "instructions": "Merchant or invoice supplier name. Null if absent."}},
-  "options": {"return_state_text": true}
-}
-```
+- `experiment_id`: opaque stable ID; `synthetic: false` for the ten-image run.
+- `label_status: provisional_machine_reference`, `annotation_model`,
+  `annotation_instructions_sha256`, `annotation_raw_sha256`. PM retains the
+  actual annotation instructions/raw artifacts privately. The owner authorized
+  Anthropic labeling of these ten only; these references are not verified truth.
+- `samples`: exactly ten entries, each with opaque `id`, `source`,
+  `source_kind: camera_original`, `role: legible`, `images: [source]`,
+  `corpus_intake_at` as RFC3339, available `features` and `item_cases`, nullable
+  `expected` document fields, and `unresolved_fields` (e.g. `date`). Missing
+  references must be marked unresolved. No coverage minimum or more owner
+  collection is imposed.
 
-Pass 1 requests merchant, printed document date, printed final total, printed
-currency, integer document kind, integer receipt count, and a single ordered
-`rows` list of full text spans. Discovery must preserve duplicate occurrences,
-weight/price continuations, discounts, and deposits. The source code defines the
-complete exact instructions; private `discovery-request.json` records what was
-actually sent. Do not zip separately extracted name/quantity/price lists.
+When actual source received time exists, `original_received_at` supplies the
+Berlin date. For these camera files, the documented corpus intake timestamp
+supplies it instead. Never invent Telegram provenance. The frozen date goes
+unchanged into both passes; production must persist the real source received
+date and reuse it on replay. Labels are frozen before Clairic inference and
+never rewritten using Clairic outputs. Missing/conflicting machine references
+stay unresolved; report coverage and agreement, not certified accuracy.
 
-For each discovered occurrence, pass 2 requests `row_001_name`,
-`row_001_quantity`, `row_001_unit_price`, `row_001_amount`, and
-`row_001_category_id`, then the equivalent fields for each subsequent index.
-Every field repeats the ordinal and the discovered span. An item has one row
-index even when its name matches another item. This is a hypothesis about model
-behavior: local named fields alone cannot prove that the model respects the
-association. A full live row-by-row comparison is still required.
+## Exact mapping and safe adapter behavior
 
-Workers AI REST responses must be a successful envelope with `result.model`,
-`result.answers`, and `result.truncated: false`. Answers have the requested
-primitive type and a `value` that can be null. No successful live response fixture
-is available yet. Unit tests construct parser inputs only; they do not mock a
-successful API or claim a captured response.
+Each request has `model: clairic`, `state: ""`, embedded `images`, the stored
+`reference_date`, `fields`, and `options: {return_state_text: true}`. Pass 1 asks
+for merchant (`text`), document date (`date`), total (`number`, two decimals),
+currency (`text`), and ordered full row spans (`list`, `items: text`). There is
+no classifier or receipt-count field. Always capture first in the application;
+an accidental non-receipt gets the ordinary missing-header outcome.
 
-## Conversion for the downstream adapter
+For every discovered occurrence, pass 2 asks for `row_001_name`,
+`row_001_quantity`, `row_001_unit_price`, `row_001_amount`,
+`row_001_category_id`, then the next ordinal. Instructions repeat the ordinal
+and discovered span; duplicate names are separate occurrences. Never zip
+unrelated lists or request object lists. The local bound is 120 rows; exceeding
+it is an item limitation and does not invalidate a valid header. No silent page
+truncation or automatic chunk merging is implemented.
 
-| Input | Candidate output / guard |
+The REST envelope must have `success: true`, a recognized `result.model`, typed
+`answers`, and `truncated: false`. Header conversion returns:
+
+| Field | Conversion |
 | --- | --- |
-| kind 1 / 2 / 3 or null | receipt / non_receipt / unreadable_candidate |
-| receipt count | Require exactly one for a receipt; otherwise explicit segmentation required |
-| merchant / document date | Nullable string / valid ISO calendar date; no received-date fallback |
-| total and line amount | Nullable exact JSON number lexeme, at most two significant fractional digits |
-| quantity / unit price | Nullable exact decimal, at most six significant fractional digits; never default quantity to 1 |
-| currency | Preserve printed three-letter code; EUR symbol → EUR, TRY symbol → TRY, ambiguous dollar symbol → null; no FX |
-| rows | Ordered occurrence identities; 120-row local experiment limit, no silent truncation |
-| missing item value | Null; never infer unit price from amount or total |
-| category ID | Integer 1–15 below; null, wrong type, missing or unknown ID → other |
-| discounts / deposits | Separate rows, signed amount as printed; do not force reconciliation to total |
+| merchant | Nullable source text; optional for header success |
+| document date | Nullable valid ISO date; printed issue/purchase date, not due date |
+| total | Nullable exact decimal lexeme, never float64; two significant fractional digits |
+| currency | EUR/TRY/USD/GEL; printed EUR/TRY/GEL symbols normalize, ambiguous dollar symbol → null; no language/location guessing or FX |
+| header_status | `success` iff valid date + total + supported original currency; otherwise `missing_header` |
+| item_status | Separately `partial`, `contract_error`, or `provider_error`; does not alter a valid header |
 
-The probe rejects numeric exponents and excess decimal scale instead of rounding.
-It never decodes money into floating point. Decimal equivalence in evaluation
-uses exact rational arithmetic. The probe’s two-decimal amounts cover EUR/TRY/USD;
-other currency scales require a deliberate future contract change.
+Malformed/truncated/provider failures are operator failures, not bad-photo
+outcomes. Only a valid completed response with missing usable headers yields the
+application’s saved-but-unreadable outcome. Missing quantities stay null, never
+default to one. Candidate quantities/unit prices retain at most six fractional
+digits; exponents and excess scale are rejected, not rounded.
 
-The fixed ID order is 1 groceries, 2 household, 3 personal_care, 4 health,
-5 dining, 6 transport, 7 car, 8 housing_utilities, 9 clothing, 10 electronics,
-11 subscriptions, 12 leisure, 13 travel, 14 education, 15 other. These are
-instructions to a number field, followed by local validation. Classification
-must happen after immutable capture in the application; none of these results
-authorizes rejecting or rewriting the original. Never infer whether an invoice
-has been paid.
+**Row safety is unproven.** Live synthetic extraction produced missing/garbled
+spans and incorrect numeric quantities/prices. The probe retains these as
+private `candidate_items` for evaluation; adapter-facing `items` have only the
+ordinal, null name/quantity/prices, and `other`. Never promote those candidates
+to trusted rows based only on confidence. A valid header remains successful.
+Downstream revisions must preserve item quality separately and keep raw evidence
+and source/page/version provenance. More accurate extraction is tuning work;
+another production model requires a new decision.
 
-The adapter must attach source/page provenance, immutable original hashes,
-model/schema/instruction/taxonomy versions and private raw outputs to revisions.
-It must integrate with the foundation contracts delivered separately by ck-00h.1.
-The standalone module deliberately imports no application packages.
+Category IDs are integer fields with a closed instruction table, then local
+validation: 1 groceries, 2 household, 3 personal_care, 4 health, 5 dining,
+6 transport, 7 car, 8 housing_utilities, 9 clothing, 10 electronics,
+11 subscriptions, 12 leisure, 13 travel, 14 education, 15 other. Invalid, missing,
+null or wrong-type codes map to `other`. A parser regression demonstrates the
+invalid-code fallback. A captured synthetic row demonstrates a live non-other
+candidate assignment, while its numeric fields remain unsafe.
 
-## Boundaries, evidence, and remaining work
+## Evidence and metrics
 
-Synthetic coverage includes duplicate names with different amounts, a fractional
-weight, discount/Pfand, absent date/total/currency/quantity, a 70-row receipt,
-locally rendered two-page invoice with repeated item names and a separate due
-date, EUR/TRY/USD, a non-receipt, and a blank unreadable candidate.
+Initial legacy attempt: seven synthetic requests all returned HTTP 401/error
+10000 using the then-available `secrets/cf-worker-token` and designated account
+key. It preceded experiment metadata recording and is not scored evidence.
+The current probe does not read that token or retry it.
 
-The experiment uploads all pages together only within the documented image
-bounds. Never take the first four pages of a longer document. Receipt count must
-distinguish separate receipts from invoice continuation pages; this remains
-unproven. More pages or rows need explicit segmentation with page/receipt links
-and overlap reconciliation; the current probe rejects them. Long receipt image
-resolution, duplicated rows, category assignment, image-to-text spans, and
-cross-page item identity all require live measurement. Do not turn this candidate
-into an automatic production adapter until those measurements exist.
+Authenticated exploratory v2 run, 2026-11-02: eight synthetic cases completed,
+zero provider/parser failures; five of six synthetic receipt cases matched
+date+total (one intentionally omits both), six of six currency labels matched,
+two extra controls produced no header success, and zero fully exact documents
+including every item field. The empty-image control is a synthetic non-receipt,
+not evidence about unreadable real receipts. The 70-line receipt yielded only
+two candidate rows; the identical-two-row receipt yielded one garbled span and
+incorrect quantity/unit price. This is measured exploratory evidence, not the
+ten-camera experiment or production accuracy. The run used uncommitted v2 code;
+its dirty status, requests and metadata are retained privately. Current v3
+conversion quarantines the unsafe candidates instead of exporting their values.
 
-Observed run, 2026-11-02: seven synthetic cases attempted, zero completed
-extractions, zero exact documents, and zero correct date-and-total cases out of
-five synthetic receipt cases (failures included). All requests failed provider
-authentication (HTTP 401, Cloudflare error 10000 in all seven); this measures prerequisite failure, not model quality. No
-private samples were uploaded or evaluated. Public artifacts contain aggregate
-counts only. Raw request/response evidence is retained privately outside git.
+`testdata/` contains two actual synthetic responses for parser replay; no private
+receipt appears there. `go run . -generate "$SYNTHETIC_DIR"` reproducibly creates
+eight synthetic PDF/image cases via `pdftoppm -png -r 100` (observed Poppler
+24.02.0): repeated names, identical rows, fractional weight, discount/Pfand,
+missing values, 70 rows, two-page invoice, currencies, and extra controls.
+Freeze and run these separately with `synthetic: true`; they can never set the
+real-profile `gate_passed` flag.
 
-Each successful case is compared against labels for document fields and every
-ordered item field/category. Date-and-total accuracy has all labeled receipt
-cases in its denominator, including provider, parser and boundary failures;
-missing expected date/total cannot count as correct. The CLI exits nonzero on
-provider/contract failures or any labeled document mismatch. Its stdout is only
-an aggregate summary. A zero exit on unlabeled input is transport/conversion
-completion and cannot close the acceptance gate.
+Private-run summary will report all ten in the agreement denominator, reference
+coverage/unresolved fields, valid headers, date+total/currency agreement,
+provider/parser failures and exact-document matches. Labeled candidate rows use
+ordered source-span matching, one occurrence at a time, to count row recall,
+traceable/no-crossed attributes and category agreement. Correct row recall is
+`correct_rows / expected_rows`; category agreement is
+`correct_categories / evaluated_categories`, reported with both counts. Strict
+span comparison can undercount OCR variants; it cannot certify safety from
+machine labels. Record absent long/repeat/weight/discount/currency coverage
+explicitly. No item coverage or diagnostic accuracy threshold is a completion
+gate under the owner revision. `gate_passed` means all ten provider conversions
+completed and at least one valid header demonstrated the live contract.
+All-null, unavailable or malformed results remain a concrete blocker.
 
-Resume with the approved token and labeled private corpus, retain the raw
-outputs privately, inspect row associations against labels, and record sanitized
-per-feature counts and actual private accuracy here. This is still required for
-ck-00h.2; ck-00h.10 owns the later full-month qualification.
+The freeze command also imports PM's `documents`/`annotation` export directly:
+`expected.doc_date` becomes `date`, `qty` becomes quantity, and `line_total`
+becomes amount. It does not infer a unit price from the quantity-unit label or
+invent source spans/category references. It preserves unresolved-field names,
+annotation/source hashes, and the original reference-manifest bytes privately.
+Absent item span/category references mean traceability/category agreement cannot
+be established from those labels; report that gap rather than fabricating labels.

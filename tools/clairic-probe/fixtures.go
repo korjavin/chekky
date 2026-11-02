@@ -15,7 +15,11 @@ func expectedItem(row int, name string, quantity, unit, amount *string, category
 	return Item{Row: row, Name: str(name), Quantity: quantity, UnitPrice: unit, Amount: amount, Category: category}
 }
 func expectedReceipt(merchant string, date, total, currency *string, items []Item) *Document {
-	return &Document{Classification: "receipt", Merchant: str(merchant), Date: date, Total: total, Currency: currency, Items: items}
+	status := "missing_header"
+	if date != nil && total != nil && currency != nil {
+		status = "success"
+	}
+	return &Document{HeaderStatus: status, Merchant: str(merchant), Date: date, Total: total, Currency: currency, Items: items}
 }
 
 type fixture struct {
@@ -47,9 +51,10 @@ func fixtures() []fixture {
 			{"SYNTHETIC OFFICE", "INVOICE TEST-2026-001 PAGE 1 OF 2", "ISSUED 2026-10-21", "CURRENCY USD", "PAPER    2 x 10.00    20.00", "CONTINUED ON PAGE 2"},
 			{"SYNTHETIC OFFICE", "INVOICE TEST-2026-001 PAGE 2 OF 2", "ISSUED 2026-10-21", "CURRENCY USD", "PAPER    1 x 15.00    15.00", "TOTAL USD 35.00", "DUE 2026-11-21"},
 		}, expectedReceipt("SYNTHETIC OFFICE", str("2026-10-21"), str("35.00"), str("USD"), []Item{expectedItem(1, "PAPER", str("2"), str("10.00"), str("20.00"), "household"), expectedItem(2, "PAPER", str("1"), str("15.00"), str("15.00"), "household")})},
-		{"non-receipt", [][]string{{"SYNTHETIC PICNIC INVITATION", "MEET AT THE PARK ON 2026-10-20", "BRING A BLANKET", "THIS IS NOT A PURCHASE OR INVOICE"}}, &Document{Classification: "non_receipt"}},
-		{"unreadable", [][]string{{}}, &Document{Classification: "unreadable_candidate"}},
+		{"non-receipt", [][]string{{"SYNTHETIC PICNIC INVITATION", "MEET AT THE PARK ON 2026-10-20", "BRING A BLANKET", "THIS IS NOT A PURCHASE OR INVOICE"}}, &Document{HeaderStatus: "missing_header"}},
+		{"unreadable", [][]string{{}}, &Document{HeaderStatus: "missing_header"}},
 		{"try-currency", [][]string{{"SYNTHETIC MARKET", "RECEIPT 2026-10-22", "CURRENCY TRY", "SABUN 1 x 25.50 25.50", "TOTAL TRY 25.50"}}, expectedReceipt("SYNTHETIC MARKET", str("2026-10-22"), str("25.50"), str("TRY"), []Item{expectedItem(1, "SABUN", str("1"), str("25.50"), str("25.50"), "personal_care")})},
+		{"identical-rows", [][]string{{"TESTMARKT SYNTHETIC", "KAUFBELEG 2026-10-20", "MILCH 1 x 1.29 1.29", "MILCH 1 x 1.29 1.29", "GESAMT EUR 2.58"}}, expectedReceipt("TESTMARKT SYNTHETIC", str("2026-10-20"), str("2.58"), str("EUR"), []Item{expectedItem(1, "MILCH", str("1"), str("1.29"), str("1.29"), "groceries"), expectedItem(2, "MILCH", str("1"), str("1.29"), str("1.29"), "groceries")})},
 	}
 }
 
@@ -61,7 +66,7 @@ func generateFixtures(dir string) error {
 	if err := privateDir(dir); err != nil {
 		return err
 	}
-	manifest := Manifest{Approved: true, Synthetic: true}
+	manifest := Manifest{ExperimentID: "synthetic-v2", Synthetic: true}
 	for _, fixture := range fixtures() {
 		pdf := filepath.Join(dir, fixture.ID+".pdf")
 		if err := os.WriteFile(pdf, makePDF(fixture.Pages), 0600); err != nil {
@@ -82,7 +87,14 @@ func generateFixtures(dir string) error {
 			}
 			relative = append(relative, filepath.Base(path))
 		}
-		manifest.Samples = append(manifest.Samples, Sample{ID: fixture.ID, Images: relative, Expected: fixture.Expected})
+		role := "legible"
+		if fixture.ID == "non-receipt" {
+			role = "nonreceipt_control"
+		}
+		if fixture.ID == "unreadable" {
+			role = "unreadable_control"
+		}
+		manifest.Samples = append(manifest.Samples, Sample{ID: fixture.ID, Source: filepath.Base(pdf), SourceKind: "pdf", Role: role, ReceivedAt: "2026-10-22T23:30:00Z", Images: relative, Expected: fixture.Expected})
 	}
 	return writeJSON(dir, "manifest.json", manifest)
 }
@@ -135,8 +147,8 @@ func equalDecimal(a, b *string) bool {
 	return ok && ok2 && x.Cmp(y) == 0
 }
 func compare(expected, actual Document) (exact, both bool) {
-	both = expected.Classification == "receipt" && actual.Classification == "receipt" && expected.Date != nil && expected.Total != nil && equalString(expected.Date, actual.Date) && equalDecimal(expected.Total, actual.Total)
-	exact = expected.Classification == actual.Classification && equalString(expected.Merchant, actual.Merchant) && equalString(expected.Date, actual.Date) && equalDecimal(expected.Total, actual.Total) && equalString(expected.Currency, actual.Currency) && len(expected.Items) == len(actual.Items)
+	both = expected.Date != nil && expected.Total != nil && equalString(expected.Date, actual.Date) && equalDecimal(expected.Total, actual.Total)
+	exact = expected.HeaderStatus == actual.HeaderStatus && equalString(expected.Merchant, actual.Merchant) && equalString(expected.Date, actual.Date) && equalDecimal(expected.Total, actual.Total) && equalString(expected.Currency, actual.Currency) && len(expected.Items) == len(actual.Items)
 	if !exact {
 		return exact, both
 	}
