@@ -232,6 +232,24 @@ the probe's completion flag. The misleading exact-document metric is removed:
 adapter item values intentionally remain null. `doc_date` in unresolved flags
 maps to `date`; unknown flag names are rejected at freeze.
 
+The same frozen ten-image corpus was run again at clean commit `4adf53a`
+(v4, after the reporting fix and upstream foundation merge). All agreement,
+header, null and candidate counts matched the v3 run. The directly emitted
+counters were 12 call attempts, 2 row-call attempts, **0 call failures,
+0 row-call failures and 0 item-contract errors**. Thus both measured row calls
+returned parseable typed candidates; their problem is extraction quality, not
+an unreported failed request. The first experiment and its raw evidence remain
+retained separately; no labels or samples were replaced between runs.
+
+The upstream foundation boundary is `internal/contracts.Attempt` through
+`internal/extraction.AttemptWriter`: the adapter supplies actual `SourceID`,
+`Model`, `PromptVersion`, persisted `ReferenceDate`, creation time and private
+raw outputs. Its `completed` status records provider execution, not header
+success. Downstream .6 adds separate header/item fields and must retain both
+pass outputs and their versions rather than treating a partial item result as
+header failure. This standalone proof introduces no application adapter or
+storage migration.
+
 The freeze command also imports PM's `documents`/`annotation` export directly:
 `expected.doc_date` becomes `date`, `qty` becomes quantity, and `line_total`
 becomes amount. It does not infer a unit price from the quantity-unit label or
