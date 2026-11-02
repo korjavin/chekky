@@ -8,9 +8,12 @@ import (
 	"image"
 	"image/png"
 	"io"
+	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -226,6 +229,141 @@ func TestInputAndDeadline(t *testing.T) {
 		r, e := c.Extract(context.Background(), in)
 		if e == nil || !strings.HasPrefix(r.Failure.Code, "input_") || len(r.RawRequest) > 0 {
 			t.Fatal("bad input reached network")
+		}
+	}
+}
+
+func TestDefaultTransportIgnoresEnvironmentProxy(t *testing.T) {
+	var proxyCalls, providerCalls atomic.Int32
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		proxyCalls.Add(1)
+		http.Error(w, "synthetic proxy must not receive request", 502)
+	}))
+	defer proxy.Close()
+	t.Setenv("HTTPS_PROXY", proxy.URL)
+	t.Setenv("HTTP_PROXY", proxy.URL)
+	t.Setenv("NO_PROXY", "")
+	t.Setenv("https_proxy", proxy.URL)
+	t.Setenv("http_proxy", proxy.URL)
+	t.Setenv("no_proxy", "")
+	provider := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		providerCalls.Add(1)
+		if r.Header.Get("Authorization") != "Bearer synthetic-only" {
+			t.Error("lost synthetic credential")
+		}
+		body, _ := io.ReadAll(r.Body)
+		if !bytes.Contains(body, []byte(`"type":"image"`)) {
+			t.Error("missing synthetic image")
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, response(payload(syntheticRow, true), "end_turn"))
+	}))
+	defer provider.Close()
+	c, e := New(Options{APIKey: "synthetic-only"})
+	if e != nil {
+		t.Fatal(e)
+	}
+	transport, ok := c.http.Transport.(*http.Transport)
+	if !ok {
+		t.Fatal("default transport is not a standard clone")
+	}
+	if transport == http.DefaultTransport {
+		t.Fatal("shared default transport reused")
+	}
+	defer transport.CloseIdleConnections()
+	// Keep every possible dial on loopback even if a regression enables proxying.
+	transport.DialContext = func(ctx context.Context, network, address string) (net.Conn, error) {
+		switch address {
+		case "api.anthropic.com:443":
+			address = provider.Listener.Addr().String()
+		case proxy.Listener.Addr().String():
+		default:
+			return nil, errors.New("external dial forbidden by test")
+		}
+		return (&net.Dialer{}).DialContext(ctx, network, address)
+	}
+	transport.TLSClientConfig = provider.Client().Transport.(*http.Transport).TLSClientConfig.Clone()
+	transport.TLSClientConfig.ServerName = provider.Certificate().DNSNames[0]
+	r, e := c.Extract(context.Background(), testInput())
+	if e != nil || !r.Activatable() || proxyCalls.Load() != 0 || providerCalls.Load() != 1 {
+		t.Fatalf("environment proxy boundary failed: error=%v proxy=%d provider=%d", e, proxyCalls.Load(), providerCalls.Load())
+	}
+	if transport.Proxy != nil {
+		t.Fatal("environment proxy lookup retained")
+	}
+}
+
+func TestRedirectCannotReplayImages(t *testing.T) {
+	for _, status := range []int{307, 308} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			calls := 0
+			c, e := New(Options{APIKey: "synthetic-only", Transport: roundTrip(func(req *http.Request) (*http.Response, error) {
+				calls++
+				if calls > 1 {
+					return nil, errors.New("redirect replay blocked by test")
+				}
+				return &http.Response{StatusCode: status, Header: http.Header{"Location": []string{"https://example.invalid/receipt-replay"}}, Body: io.NopCloser(strings.NewReader("synthetic redirect")), Request: req}, nil
+			})})
+			if e != nil {
+				t.Fatal(e)
+			}
+			r, e := c.Extract(context.Background(), testInput())
+			if e == nil || r.Failure == nil || r.Failure.Code != "http_error" || calls != 1 {
+				t.Fatalf("redirect guard failed: %v calls=%d", e, calls)
+			}
+		})
+	}
+}
+
+func TestIndependentHardDeadline(t *testing.T) {
+	// Background has no caller deadline. The adapter's configured 1s deadline
+	// must unblock this transport; the test's 3s escape only prevents a hang
+	// after a mutation deletes that deadline, and cannot produce a passing test.
+	deadlineSeen := make(chan bool, 1)
+	c, e := New(Options{APIKey: "synthetic-only", Timeout: time.Second, Transport: roundTrip(func(req *http.Request) (*http.Response, error) {
+		_, ok := req.Context().Deadline()
+		deadlineSeen <- ok
+		select {
+		case <-req.Context().Done():
+			return nil, req.Context().Err()
+		case <-time.After(3 * time.Second):
+			return nil, errors.New("test escape without adapter deadline")
+		}
+	})})
+	if e != nil {
+		t.Fatal(e)
+	}
+	started := time.Now()
+	r, e := c.Extract(context.Background(), testInput())
+	elapsed := time.Since(started)
+	if e == nil || r.Failure == nil || r.Failure.Code != "transport" || !<-deadlineSeen || elapsed < 900*time.Millisecond || elapsed > 2500*time.Millisecond {
+		t.Fatalf("independent deadline missing: error=%v elapsed=%s", e, elapsed)
+	}
+}
+
+func TestHostileJSONDepth(t *testing.T) {
+	deep := strings.Repeat("[", 100_000) // unbalanced delimiters never reach Unmarshal
+	for _, tt := range []struct{ name, body, code string }{
+		{"envelope", `{"unknown":` + deep, "response_json"},
+		{"payload", response(`{"complete":true,"rows":`+deep, "end_turn"), "item_contract"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			r, e := clientFor(t, tt.body, 200).Extract(context.Background(), testInput())
+			if e == nil || r.Failure == nil || r.Failure.Code != tt.code || r.Activatable() {
+				t.Fatalf("hostile JSON accepted: %v", e)
+			}
+		})
+	}
+}
+
+func TestJSONDepthBound(t *testing.T) {
+	// The bound applies to both arrays and objects, accepting shallow extensible
+	// envelope metadata while rejecting excessive nesting with a local code.
+	for _, delimiters := range [][2]string{{"[", "]"}, {`{"x":`, `}`}} {
+		b := strings.Repeat(delimiters[0], maxJSONDepth+2) + "0" + strings.Repeat(delimiters[1], maxJSONDepth+2)
+		e := uniqueValue(json.NewDecoder(strings.NewReader(b)))
+		if e == nil || e.Error() != "json_depth" {
+			t.Fatalf("depth not bounded: %v", e)
 		}
 	}
 }

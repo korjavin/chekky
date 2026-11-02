@@ -85,22 +85,23 @@ type counts struct {
 	FailureCodes             map[string]int `json:"failure_codes"`
 }
 type report struct {
-	Counts                    counts           `json:"counts"`
-	ManifestSHA               string           `json:"manifest_sha256"`
-	LabelsSHA                 string           `json:"labels_sha256"`
-	AnnotationModel           string           `json:"annotation_model"`
-	AnnotationInstructionsSHA string           `json:"annotation_instructions_sha256"`
-	FrozenAt                  string           `json:"reference_frozen_at"`
-	StartedAt                 time.Time        `json:"started_at"`
-	FinishedAt                time.Time        `json:"finished_at"`
-	BinarySHA                 string           `json:"executable_sha256"`
-	CheckoutRevision          string           `json:"checkout_revision"`
-	CheckoutDirty             bool             `json:"checkout_dirty"`
-	Build                     *debug.BuildInfo `json:"build_info"`
-	ReferenceStatus           string           `json:"reference_status"`
-	CategoryAgreement         string           `json:"category_agreement"`
-	SpanAgreement             string           `json:"source_span_agreement"`
-	EvidenceSHA               []string         `json:"evidence_sha256"`
+	Counts                    counts               `json:"counts"`
+	ManifestSHA               string               `json:"manifest_sha256"`
+	LabelsSHA                 string               `json:"labels_sha256"`
+	AnnotationModel           string               `json:"annotation_model"`
+	AnnotationInstructionsSHA string               `json:"annotation_instructions_sha256"`
+	FrozenAt                  string               `json:"reference_frozen_at"`
+	StartedAt                 time.Time            `json:"started_at"`
+	FinishedAt                time.Time            `json:"finished_at"`
+	BinarySHA                 string               `json:"executable_sha256"`
+	CheckoutRevision          string               `json:"checkout_revision"`
+	CheckoutDirty             bool                 `json:"checkout_dirty"`
+	ExecutableProvenance      executableProvenance `json:"executable_provenance"`
+	Build                     *debug.BuildInfo     `json:"build_info"`
+	ReferenceStatus           string               `json:"reference_status"`
+	CategoryAgreement         string               `json:"category_agreement"`
+	SpanAgreement             string               `json:"source_span_agreement"`
+	EvidenceSHA               []string             `json:"evidence_sha256"`
 }
 
 func main() {
@@ -235,6 +236,10 @@ func run(path, output string, budget time.Duration) error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), budget)
 	defer cancel()
+	provenance, build, e := currentProvenance()
+	if e != nil {
+		return e
+	} // Before private inputs, credentials, or inference.
 	m, inputs, manifestBytes, e := prepare(path)
 	if e != nil {
 		return e
@@ -254,18 +259,13 @@ func run(path, output string, budget time.Duration) error {
 	if e != nil {
 		return errors.New("credential_invalid")
 	}
-	for i := range key {
-		key[i] = 0
-	}
+	// The client retains an immutable credential string until process exit;
+	// memory-only handling is not a claim of secure memory erasure.
 	r := report{ManifestSHA: hash(manifestBytes), LabelsSHA: m.Annotation.LabelsSHA, AnnotationModel: m.Annotation.Model, AnnotationInstructionsSHA: m.Annotation.InstructionsSHA, FrozenAt: m.FrozenAt, StartedAt: time.Now().UTC(), ReferenceStatus: "provisional_machine_reference_not_certified_accuracy", CategoryAgreement: "unmeasured_no_labels", SpanAgreement: "unmeasured_no_labels", Counts: counts{FailureCodes: map[string]int{}}}
-	r.Build, _ = debug.ReadBuildInfo()
-	revision, revErr := exec.Command("git", "rev-parse", "HEAD").Output()
-	status, statusErr := exec.Command("git", "status", "--porcelain").Output()
-	if revErr != nil || statusErr != nil {
-		return errors.New("checkout_provenance_required")
-	}
-	r.CheckoutRevision = strings.TrimSpace(string(revision))
-	r.CheckoutDirty = len(status) > 0
+	r.Build = build
+	r.ExecutableProvenance = provenance
+	r.CheckoutRevision = provenance.CheckoutRevision
+	r.CheckoutDirty = provenance.CheckoutDirty
 	r.Counts.PlannedDocuments = len(m.Documents)
 	for _, s := range m.Documents {
 		r.Counts.PlannedReferenceRows += len(s.Expected.Items)

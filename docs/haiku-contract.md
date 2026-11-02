@@ -46,11 +46,17 @@ with any literal credential echo redacted. Request headers are never retained.
 429/408/409/5xx, transport/read failures and incomplete stops are eligible for
 caller-controlled retry after recovery; auth/configuration failures require
 operator recovery. There is no automatic retry or substitute model.
+Default networking clones the standard transport and explicitly disables
+environment proxies (`HTTP_PROXY`/`HTTPS_PROXY`/`NO_PROXY`). The destination is
+fixed to Anthropic. An explicit caller-supplied transport is a trusted override
+for networking/tests: it receives images and credentials and must not log,
+proxy or redirect them. Offline tests exercise environment-proxy isolation,
+307/308 replay refusal and the independent configured deadline.
 
 ## Composition by ck-00h.6
 
-Construct `haiku.New(haiku.Options{APIKey: credential, ...})`; the adapter has no
-environment/stash dependency. Supply `Extract(ctx, haiku.Input{...})` with:
+Construct `haiku.New(haiku.Options{APIKey: credential, ...})`; the adapter does not
+retrieve credentials from stash or environment. Supply `Extract(ctx, haiku.Input{...})` with:
 
 - The immutable original's lowercase SHA-256 and persisted Berlin
   `ReferenceDate` (`YYYY-MM-DD`), reused for reprocessing.
@@ -87,6 +93,8 @@ and a fallback count. This fallback supplies no evidence of correct categorizati
 Missing/nonstring category fields and malformed/unsupported rows are quarantined
 with wire position, local reason code and raw row bytes. Unknown properties,
 duplicate JSON keys and malformed envelopes are contract errors.
+The token-based duplicate-key walk rejects JSON nesting beyond 64 levels in
+both envelope and payload, before traversing further provider-controlled input.
 
 | Status | Meaning | Activation |
 | --- | --- | --- |
@@ -110,13 +118,33 @@ private artifact paths and request headers must never enter logs, CI or GitHub.
 
 ## Bounded measurement runner
 
-Build with `go build -o <binary> ./cmd/haiku-probe`, then invoke from the checkout:
+For a clean checkout, build with `go build -o <binary> ./cmd/haiku-probe` and
+invoke from that same checkout:
 
 ```text
 <binary> -manifest <private-frozen-manifest> -output <NEW-private-directory> -budget 12m
 ```
 
-The runner obtains the key from stash in process memory only, validates all ten
+Before reading private inputs, retrieving credentials or making calls, the
+runner requires a clean checkout and executable provenance. A compiled binary
+must have `vcs=git`, `vcs.modified=false`, and an embedded `vcs.revision` equal to
+checkout HEAD, with the expected main module/package. Dirty, missing, partial
+or mismatched compiled metadata is rejected. The report records the verified
+mode and the actual embedded metadata, without inventing values.
+
+Go versions that omit VCS stamps for worktrees can use the explicitly supported
+fallback: invoke `go run . -manifest ... -output ... -budget 12m` from
+`cmd/haiku-probe` of the clean checkout. Verification checks the actual Linux
+parent executable is Go, its command is plain `go run .`, its working directory
+matches, and the child has the expected temporary Go-build layout/package.
+`GOFLAGS` must be empty and `GOWORK` empty/off; overlays, custom `-exec` and
+workspaces are unsupported. Merely renaming a binary or passing a flag cannot
+enable fallback. `verified_go_run_checkout` denotes checked source attribution,
+not an embedded commit. No missing stamp is retroactively manufactured.
+
+The runner obtains the key from stash in process memory only; the client keeps
+an immutable credential string for its lifetime, without claiming secure memory
+erasure. It validates all ten
 original/image/reference hashes and the labels hash before inference, and uses
 the unchanged frozen PM manifest. It uses corpus intake date in Berlin where
 real received time is unavailable. References and unresolved flags are never
@@ -129,8 +157,8 @@ There are at most ten calls, one image each, no retries, 90s/call and 12m defaul
 overall (at most 20m). The runner stops on scope-exposing auth/billing/request/
 permission/model errors; raise these to architecture before changing scope.
 Unattempted documents remain explicit. Each attempt is saved before continuing.
-The report records executable SHA-256, Go build metadata, observed checkout
-revision/dirty state, manifest/annotation evidence hashes and per-attempt hashes.
+The report records executable SHA-256, Go build metadata, verified provenance
+mode/revision, manifest/annotation evidence hashes and per-attempt hashes.
 
 Agreement uses an ordered subsequence of whitespace-normalized exact names and
 exact-rational line amounts. Missing/unresolved labels are excluded; repeated
@@ -144,8 +172,13 @@ quality threshold gates delivery.
 
 ## Frozen-ten live result
 
-The authorized run at 2026-11-02 23:32 UTC used clean checkout
-`c194aaf4d4aee7bd9c9a355b55c1b4091012ed2f`, model `claude-haiku-5-5`, API
+The historical authorized run at 2026-11-02 23:32 UTC recorded an observed
+checkout revision `c194aaf4d4aee7bd9c9a355b55c1b4091012ed2f` and clean state.
+That runner recorded a binary hash/build metadata but did **not** enforce that
+the binary's embedded revision matched the checkout before inference. Its
+attribution is therefore observed-checkout evidence, not verified executable
+provenance; the new gate does not retroactively strengthen it. No new paid calls
+were made for this correction. The run requested model `claude-haiku-5-5`, API
 `2026-10-21`, prompt `haiku-items-v1`, schema `haiku-rows-v1`, taxonomy
 `categories-v1`, preprocessor `camera-as-is-v1`, and corpus-intake reference date
 `2026-11-02`. All ten originals were sent unchanged and independently of Clairic.

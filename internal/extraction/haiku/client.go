@@ -22,9 +22,12 @@ const maxResponseBytes = 2 * 1024 * 1024
 const maxImageEncodedBytes = 10_000_000
 const maxRequestBytes = 32_000_000 // deliberately below the provider's 128 MB
 
-// Options is supplied by the application. The adapter never reads stash or env.
-// Transport is optional for caller-managed networking/tests; it must not log
-// requests or follow redirects. All requests have an independent hard deadline.
+// Options is supplied by the application. The adapter never retrieves credentials
+// from stash or the process environment.
+// Nil Transport uses a private clone of the standard transport with environment
+// proxies disabled. A supplied Transport is a trusted caller override for
+// networking/tests: it receives credentials/images and must not log, proxy or
+// redirect them. All requests have an independent hard deadline.
 type Options struct {
 	APIKey          string
 	Transport       http.RoundTripper
@@ -57,7 +60,9 @@ func New(o Options) (*Client, error) {
 	}
 	transport := o.Transport
 	if transport == nil {
-		transport = http.DefaultTransport
+		direct := http.DefaultTransport.(*http.Transport).Clone()
+		direct.Proxy = nil
+		transport = direct
 	}
 	return &Client{key: o.APIKey, timeout: o.Timeout, rows: o.MaxRows, tokens: o.MaxOutputTokens, http: &http.Client{Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}, nil
 }

@@ -14,6 +14,10 @@ import (
 var decimal = regexp.MustCompile(`^-?(0|[1-9][0-9]{0,11})(\.[0-9]{1,6})?$`)
 var hashPattern = regexp.MustCompile(`^[a-f0-9]{64}$`)
 
+// Normal envelope and row schemas need fewer than ten container levels.
+// Reject hostile nesting before the token walk can grow an unbounded stack.
+const maxJSONDepth = 64
+
 // strictJSON also rejects duplicate object keys; encoding/json alone silently
 // accepts the last value, which would hide ambiguous provider evidence.
 func strictJSON(b []byte, out any) error {
@@ -29,6 +33,12 @@ func strictJSON(b []byte, out any) error {
 	return d.Decode(out)
 }
 func uniqueValue(d *json.Decoder) error {
+	return uniqueValueAt(d, 0)
+}
+func uniqueValueAt(d *json.Decoder, depth int) error {
+	if depth > maxJSONDepth {
+		return errors.New("json_depth")
+	}
 	t, err := d.Token()
 	if err != nil {
 		return err
@@ -48,13 +58,13 @@ func uniqueValue(d *json.Decoder) error {
 					return errors.New("duplicate_json_key")
 				}
 				seen[key] = true
-				if err := uniqueValue(d); err != nil {
+				if err := uniqueValueAt(d, depth+1); err != nil {
 					return err
 				}
 			}
 		case '[':
 			for d.More() {
-				if err := uniqueValue(d); err != nil {
+				if err := uniqueValueAt(d, depth+1); err != nil {
 					return err
 				}
 			}
