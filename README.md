@@ -1,13 +1,11 @@
 # chekky
 
-A private family Telegram receipt collector: one Go process, host-local SQLite
-and immutable files on disk, intended for deployment with Portainer. Cloudflare
-Workers AI Clairic is used only for extraction. There is no public HTTP listener,
-server database, external queue, or UI.
+A private receipt-only family Telegram group bot: one Go process, SQLite and
+host-disk originals, deployed with Portainer. Cloudflare Workers AI Clairic is
+used only for extraction. There is no public listener, domain or UI.
 
-This foundation initializes storage and exits. Telegram polling, original capture,
-preprocessing, extraction requests, workers, reprocessing CLI and deployment are
-separate delivery steps; no active bot or extraction runs yet.
+This foundation validates config, initializes source/attempt storage and exits.
+No Telegram polling, model calls, disk capture or workers run yet.
 
 Build and check with Go 1.22 or later:
 
@@ -17,67 +15,71 @@ go test -race ./...
 go vet ./...
 ```
 
-Runtime settings are environment variables, validated before opening storage:
+Runtime settings are environment variables, validated before storage is opened:
 
 | Setting | Requirement |
 | --- | --- |
-| `CHEKKY_ALLOWED_GROUP_IDS` | Required comma-separated negative numeric Telegram group IDs; empty/invalid input fails closed |
-| `CHEKKY_DATA_DIR` | Required absolute path on a persistent host volume |
+| `CHEKKY_ALLOWED_GROUP_IDS` | Required comma-separated negative int64 Telegram group IDs; empty/invalid input fails closed |
+| `CHEKKY_DATA_DIR` | Required absolute directory on a persistent local host volume |
 | `CHEKKY_PROVIDER` | Required: `cloudflare-workers-ai` |
 | `CHEKKY_MODEL` | Required: `@cf/cloudflare/clairic` |
 | `CHEKKY_TIMEZONE` | `Europe/Berlin` (default and only accepted zone) |
 
-Secrets live only in stash and runtime memory, injected separately into future
-transports. Do not use credential files, commit `.env` files, real receipt samples
-or credential-bearing URLs, or log receipt content/provider responses. Receipt
-processing may send content only to the approved Workers AI model; Telegram is
-the required transport. Ingress and every outgoing action must check the allowlist.
+`cmd/chekky` opens `chekky.sqlite`, applies embedded transactional migrations,
+prints a foundation-status line and exits. This needs no credentials. New data
+directories/files use 0700/0600 permissions. SQLite uses WAL, FULL synchronous
+writes, foreign keys on every connection, a five-second busy timeout and immediate
+write transactions. Migrations are checksummed and verified on reopen; changed or
+newer schemas are refused. Keep released migrations append-only.
 
-`cmd/chekky` validates settings, opens `chekky.sqlite` in the data directory, applies
-embedded migrations, prints a foundation-status line and exits. No credentials
-are needed for this initialization. Newly created data directories/files use
-0700/0600 permissions. SQLite uses WAL, FULL synchronous writes, foreign keys on
-every connection, a five-second busy timeout and immediate write transactions.
-Migrations are transactional, contiguous, checksummed and verified again on reopen;
-newer/changed schemas are refused. Keep migrations append-only after release.
+Only `sources` and `attempts` domain tables exist here, plus the migration ledger.
+Storage writes go through typed methods; there is no public raw DB handle.
+`RecordSource` stores provenance, capture status and nullable hash/path/size;
+`stored` requires all three. Capture must fsync the actual bytes before recording
+stored state. Source identity is `(chat_id, message_id, attachment_index)`.
+Repeated bytes/file IDs remain distinct occurrences. Received time and identity
+are immutable, as is all stored-source metadata. Unknown fields stay SQL NULL.
 
-The schema and contracts in `internal/` are shared by the remaining children:
+Each image attachment, including each album image, is one independent document;
+one PDF may contain pages of one document. No cross-photo merging, splitting or
+document graph exists. The largest Telegram photo variant is the source of truth,
+not necessarily the camera original. Separate album receipts never share totals.
 
-| Package / tables | Ownership and invariants |
-| --- | --- |
-| `config` | Non-secret settings and fail-closed group gate, embedded Berlin timezone data |
-| `contracts` | Source identities, exact decimal strings, nullable unknown fields, fixed taxonomy-v1 IDs, extraction/job types |
-| `telegram` / `inbox`, `telegram_cursor` | Ingress/egress boundary; accepted updates and next offset must commit together, one poller per token |
-| `storage` / `sources`, `derivatives` | Immutable original provenance and versioned derivative paths/hashes; blobs stay on disk |
-| `documents`, `document_sources` | Receipt identity is separate from attachment occurrence; many-to-many page associations support albums and multiple receipts per source |
-| `extraction` / `extraction_attempts`, `attempt_sources`, `line_items`, `sealed_attempts`, `active_results` | Completed append-only revisions with model/prompt/schema/taxonomy versions, raw bytes and structured JSON in SQLite; source/page snapshot per revision |
-| `jobs` / `jobs`, `reprocess_batches`, `reprocess_members` | Durable work with dedupe keys, retry availability and expiring ownership leases; batches select received time, including failed/undated receipts |
-| `notification_outbox` | Durable deduplicated reactions/failure replies with leases; reprocessing produces no notifications |
+`RecordAttempt` appends raw provider execution history against one stored source.
+Its reference date is the original received date in Europe/Berlin, persisted once
+and reused on later attempts and replay. Timestamps are UTC Unix microseconds.
+`completed` requires nonempty raw output; `provider_error` may have absent output
+when no response arrived, or raw malformed output for later diagnosis. Neither
+status claims that a receipt header was extracted successfully. Attempts cannot
+be updated/deleted. They have unique IDs; multiple calls may append attempts for
+one source. Version-keyed replay idempotence is added in its owning child.
 
-All persisted timestamps are UTC Unix microseconds; document date is a separate
-nullable YYYY-MM-DD value. Reprocess boundaries are half-open local dates in
-Europe/Berlin, converted to UTC per boundary to respect DST. Original currencies
-are retained (EUR/TRY/USD, no conversion); amounts and fractional quantities are
-validated decimal **text**, never floats. Unknown values remain SQL NULL.
+Package boundaries remain narrow: `config` owns non-secret settings and group
+authorization, `contracts` source/attempt types, `storage` migrations/records,
+`telegram` the ingress/egress gate, `extraction` the attempt-writer interface, and
+`jobs` reserves the later worker boundary. Later children add only their used
+schemas: .4 inbox/cursor, .6 result/items and active result, .7 simple work and
+notification state, .8 replay keys. No queue, outbox, batch or poller coordination
+is implemented upfront.
 
-Use `storage.CommitAttempt` to commit a completed attempt, source snapshot, items
-and successful active-pointer change atomically. Sealing prevents appending more
-items or input links after commit. A failed/not-receipt attempt
-preserves the prior good result. Foreign keys reject cross-document revisions,
-active pointers, derivative/source mismatches and unmapped input pages. Source
-uniqueness is `(chat_id, message_id, attachment_index)`; hashes, file unique IDs
-and media-group IDs are deliberately not unique, so reuploads cannot overwrite
-prior sources. New result writes must go through the typed method; direct SQL
-adapters use the same schema and transactions, never parallel schemas.
+Header success in .6 requires valid document date, exact total and supported
+original currency; merchant is optional. Item status is separate and partial
+items never downgrade a good header. Exact money/quantities, original currency
+and result activation belong to .6. Failed attempts must preserve its prior good
+header result. Only a valid completed provider response with unusable header
+fields triggers a saved-but-unreadable reply. Provider/auth/quota/payload errors
+stay pending and operator-only; local limits have distinct truthful guidance.
+The dedicated group has no non-receipt classifier or silent discard.
 
-Queue/inbox/capture contracts are interfaces only in this child. The schema does
-not by itself guarantee fsync ordering, album completeness, polling exclusivity,
-lease ownership checks or truthful notifications: later workers must enforce those
-protocols. Original capture must fsync bytes/metadata before stored 👍; all required
-results must commit before extracted ✅ replaces it. Persist one truthful capture
-failure reply on save failure, recognition failure only after save, and retry
-transient extraction failures quietly. Never modify originals during reprocessing.
+Stash is the credential source. Deployment will inject values through Portainer
+Stack Environment into process environment, as approved; Portainer/Docker persist
+that deployment configuration. Do not write secret files, repository values or
+`.env` files. Do not log credentials, credential-bearing Telegram URLs, receipt
+content or raw model outputs; use synthetic fixtures in git/CI. Check numeric
+group authorization before ingress work and every outgoing action. Receipt
+content goes only to Workers AI apart from required Telegram transport.
 
-Host-local backup/restore and Portainer packaging are pending their own delivery
-step. Host-local storage does not protect against host loss; off-host storage is
-deferred. Real-month accuracy qualification remains separate from synthetic tests.
+Disk capture/recovery, extraction, valid ✍ stored → 👍 extracted reactions,
+replay, Portainer packaging and host-local backup/restore are later delivery
+steps. Real-month accuracy remains a measured gate, not a synthetic-test claim.
+Host-local storage does not protect against host loss; off-host storage is deferred.

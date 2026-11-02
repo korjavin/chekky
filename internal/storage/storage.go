@@ -63,11 +63,6 @@ func Open(ctx context.Context, dataDir string) (*Store, error) {
 
 func (s *Store) Close() error { return s.db.Close() }
 
-// DB exposes the ONE shared schema to later repository adapters. Callers must
-// bind values, use transactions for related writes, never disable pragmas, and
-// never log SQL arguments/errors that may contain receipt content.
-func (s *Store) DB() *sql.DB { return s.db }
-
 func (s *Store) migrate(ctx context.Context) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {

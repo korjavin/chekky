@@ -13,8 +13,9 @@ import (
 const Provider = "cloudflare-workers-ai"
 const Model = "@cf/cloudflare/clairic"
 
-// Config deliberately contains no credentials. Later transports receive secrets
-// separately in memory; config must never load or serialize a secret file.
+// Config deliberately contains no credentials. Later transports read secrets
+// from process env; stash is their source and Portainer stack.Env is the approved
+// deployment boundary. Portainer persists those values; never serialize files.
 type Config struct {
 	AllowedGroups map[int64]struct{}
 	DataDir       string

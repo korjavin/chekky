@@ -1,4 +1,4 @@
-// Package extraction defines the provider boundary without executing requests.
+// Package extraction reserves the future Workers AI boundary, without model calls.
 package extraction
 
 import (
@@ -7,17 +7,9 @@ import (
 	"github.com/korjavin/chekky/internal/contracts"
 )
 
-// Input refers to immutable originals or explicitly versioned local derivatives.
-// The adapter enforces the approved model's image limits; PDF rendering is local.
-type Input struct {
-	DocumentID int64
-	Sources    []contracts.AttemptSource
-}
-
-type Extractor interface {
-	Extract(context.Context, Input) (contracts.ExtractionAttempt, error)
-}
-
-type ResultWriter interface {
-	CommitAttempt(context.Context, contracts.ExtractionAttempt) (int64, error)
+// AttemptWriter retains raw provider output and fixed source reference date.
+// Result parsing, exact amounts, separate header/item statuses and activation
+// belong to .6; transport errors stay operator-only, never better-photo replies.
+type AttemptWriter interface {
+	RecordAttempt(context.Context, contracts.Attempt) (int64, error)
 }
