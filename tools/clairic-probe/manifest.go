@@ -83,6 +83,11 @@ func validatePlan(m Manifest) error {
 		if s.Expected == nil {
 			return errors.New("human_labels_required_before_freeze")
 		}
+		for _, field := range s.UnresolvedFields {
+			if !validUnresolvedField(field) {
+				return errors.New("unknown_unresolved_field_name")
+			}
+		}
 		switch s.SourceKind {
 		case "camera_original", "telegram_photo", "image_document", "screenshot", "pdf":
 		default:
@@ -261,11 +266,22 @@ func freezeManifest(path, output string) error {
 
 func unresolved(s Sample, field string) bool {
 	for _, name := range s.UnresolvedFields {
+		if name == "doc_date" {
+			name = "date"
+		}
 		if name == field {
 			return true
 		}
 	}
 	return false
+}
+
+func validUnresolvedField(field string) bool {
+	switch field {
+	case "merchant", "date", "doc_date", "total", "currency", "is_receipt", "items":
+		return true
+	}
+	return regexp.MustCompile(`^items\[[0-9]+\]\.(name|qty|quantity|unit|unit_price|line_total|amount|category|category_id)$`).MatchString(field)
 }
 func validateFrozen(m Manifest) error {
 	if err := validatePlan(m); err != nil {

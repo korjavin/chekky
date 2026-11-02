@@ -11,7 +11,7 @@ import (
 )
 
 const model = "@cf/cloudflare/clairic"
-const contractVersion = "clairic-row-v3-candidate"
+const contractVersion = "clairic-row-v4-candidate"
 const taxonomyVersion = "chekky-categories-v1"
 const maxRows = 120
 const inputSchemaSHA256 = "a7eb576906972ac78abf2849f9d036ac60e3aff0f5ffb43d9bcfd27883b9443d"

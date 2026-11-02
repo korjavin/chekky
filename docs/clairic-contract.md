@@ -30,7 +30,7 @@ Lists contain primitive text/number/date values. Text can be a source span;
 | Component | Pin |
 | --- | --- |
 | Endpoint / selector | `@cf/cloudflare/clairic` / `clairic` |
-| Current instructions/conversion | `clairic-row-v3-candidate` |
+| Current instructions/conversion | `clairic-row-v4-candidate` |
 | Taxonomy | `chekky-categories-v1` |
 | Input schema SHA-256 | `a7eb576906972ac78abf2849f9d036ac60e3aff0f5ffb43d9bcfd27883b9443d` |
 | Output schema SHA-256 | `036154181988f7b160a291b71e9b8eeddebb948d4de84937fc47f739eaf0d459` |
@@ -168,7 +168,7 @@ not evidence about unreadable real receipts. The 70-line receipt yielded only
 two candidate rows; the identical-two-row receipt yielded one garbled span and
 incorrect quantity/unit price. This is measured exploratory evidence, not the
 ten-camera experiment or production accuracy. The run used uncommitted v2 code;
-its dirty status, requests and metadata are retained privately. Current v3
+its dirty status, requests and metadata are retained privately. Current
 conversion quarantines the unsafe candidates instead of exporting their values.
 
 `testdata/` contains two actual synthetic responses for parser replay; no private
@@ -181,7 +181,7 @@ real-profile `gate_passed` flag.
 
 Private-run summary reports all ten in the agreement denominator, reference
 coverage/unresolved fields, valid headers, date+total/currency agreement,
-provider/parser failures and exact-document matches. Labeled candidate rows use
+provider/parser failures, row-call outcomes and item-contract errors. Labeled candidate rows use
 ordered source-span matching, one occurrence at a time, to count row recall,
 traceable/no-crossed attributes and category agreement. Correct row recall is
 `correct_rows / expected_rows`; category agreement is
@@ -189,15 +189,18 @@ traceable/no-crossed attributes and category agreement. Correct row recall is
 span comparison can undercount OCR variants; it cannot certify safety from
 machine labels. Record absent long/repeat/weight/discount/currency coverage
 explicitly. No item coverage or diagnostic accuracy threshold is a completion
-gate under the owner revision. `gate_passed` means all ten provider conversions
-completed and at least one valid header demonstrated the live contract.
+gate under the owner revision. `gate_passed` means all ten header conversions
+completed, at least one valid header demonstrated the live contract, and no
+attempted API call or item-contract conversion failed. Header success stays
+independent of those item outcomes.
 All-null, unavailable or malformed results remain a concrete blocker.
 
-Measured camera experiment at commit `88ca778`, clean working tree:
+Measured camera v3 experiment at commit `88ca778`, clean working tree:
 
 | Measurement | Result |
 | --- | --- |
 | Authenticated typed conversions / technical failures | 10/10 / 0 |
+| Row calls | 2; both HTTP 200 and valid typed row responses (usage/raw responses retained privately) |
 | Valid headers | 6/10 |
 | Matching date / total / both | 7/10 / 8/10 / 7/10 |
 | Matching currency | 6/10 |
@@ -221,6 +224,13 @@ new collection prerequisites. Synthetic coverage is described separately above.
 Header/currency and item-discovery quality are follow-up tuning work, not a
 claim that this extraction is accurate. The live protocol and safe nullable
 conversion are demonstrated under the owner-directed completion criterion.
+
+V4 adds explicit `call_attempts`, `call_failures`, `row_call_attempts`,
+`row_call_failures`, and `item_contract_errors`, plus per-field match and null
+counts. A failed row call preserves header status but is visible and prevents
+the probe's completion flag. The misleading exact-document metric is removed:
+adapter item values intentionally remain null. `doc_date` in unresolved flags
+maps to `date`; unknown flag names are rejected at freeze.
 
 The freeze command also imports PM's `documents`/`annotation` export directly:
 `expected.doc_date` becomes `date`, `qty` becomes quantity, and `line_total`

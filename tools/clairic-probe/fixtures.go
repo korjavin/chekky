@@ -146,17 +146,6 @@ func equalDecimal(a, b *string) bool {
 	y, ok2 := new(big.Rat).SetString(*b)
 	return ok && ok2 && x.Cmp(y) == 0
 }
-func compare(expected, actual Document) (exact, both bool) {
-	both = expected.Date != nil && expected.Total != nil && equalString(expected.Date, actual.Date) && equalDecimal(expected.Total, actual.Total)
-	exact = expected.HeaderStatus == actual.HeaderStatus && equalString(expected.Merchant, actual.Merchant) && equalString(expected.Date, actual.Date) && equalDecimal(expected.Total, actual.Total) && equalString(expected.Currency, actual.Currency) && len(expected.Items) == len(actual.Items)
-	if !exact {
-		return exact, both
-	}
-	for i, e := range expected.Items {
-		a := actual.Items[i]
-		if e.Row != a.Row || !equalString(e.Name, a.Name) || !equalDecimal(e.Quantity, a.Quantity) || !equalDecimal(e.UnitPrice, a.UnitPrice) || !equalDecimal(e.Amount, a.Amount) || e.Category != a.Category {
-			return false, both
-		}
-	}
-	return true, both
+func matchingDateAndTotal(expected, actual Document) bool {
+	return expected.Date != nil && expected.Total != nil && equalString(expected.Date, actual.Date) && equalDecimal(expected.Total, actual.Total)
 }

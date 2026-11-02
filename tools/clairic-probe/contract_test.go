@@ -164,12 +164,12 @@ func TestScoreDoesNotRoundOrCountUnlabeledDate(t *testing.T) {
 	expected := Document{Date: str("2026-10-20"), Total: str("1.23")}
 	actual := expected
 	actual.Total = str("1.2301")
-	if _, both := compare(expected, actual); both {
+	if matchingDateAndTotal(expected, actual) {
 		t.Fatal("rounded wrong total")
 	}
 	expected.Date = nil
 	actual = expected
-	if _, both := compare(expected, actual); both {
+	if matchingDateAndTotal(expected, actual) {
 		t.Fatal("unlabeled date counted")
 	}
 }

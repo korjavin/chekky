@@ -60,7 +60,6 @@ type Summary struct {
 	Completed                int       `json:"completed"`
 	Failed                   int       `json:"failed"`
 	Labeled                  int       `json:"labeled"`
-	ExactDocuments           int       `json:"exact_documents"`
 	ReceiptDenominator       int       `json:"receipt_denominator"`
 	CorrectDateAndTotal      int       `json:"correct_date_and_total"`
 	CorrectCurrency          int       `json:"correct_currency"`
@@ -73,6 +72,16 @@ type Summary struct {
 	LabeledDates             int       `json:"labeled_dates"`
 	LabeledTotals            int       `json:"labeled_totals"`
 	LabeledCurrencies        int       `json:"labeled_currencies"`
+	MatchingDates            int       `json:"matching_dates"`
+	MatchingTotals           int       `json:"matching_totals"`
+	MissingDates             int       `json:"missing_dates"`
+	MissingTotals            int       `json:"missing_totals"`
+	MissingCurrencies        int       `json:"missing_currencies"`
+	CallAttempts             int       `json:"call_attempts"`
+	CallFailures             int       `json:"call_failures"`
+	RowCallFailures          int       `json:"row_call_failures"`
+	RowCallAttempts          int       `json:"row_call_attempts"`
+	ItemContractErrors       int       `json:"item_contract_errors"`
 }
 type Experiment struct {
 	StartedAt          string `json:"started_at"`
@@ -95,8 +104,9 @@ const tokenKey = "secrets/chekky/cf-ai-token"
 const accountKey = "secrets/chekky/cf-account-id"
 
 type API struct {
-	client         *http.Client
-	token, account string
+	client                                 *http.Client
+	token, account                         string
+	calls, failures, rowCalls, rowFailures int
 }
 
 func main() {
@@ -239,8 +249,19 @@ func (a *API) http(method, url string, body []byte) ([]byte, int, error) {
 	}
 	return b, response.StatusCode, nil
 }
-func (a *API) call(dir, pass string, request Request) (Result, error) {
-	var result Result
+func (a *API) call(dir, pass string, request Request) (result Result, err error) {
+	a.calls++
+	if pass == "rows" {
+		a.rowCalls++
+	}
+	defer func() {
+		if err != nil {
+			a.failures++
+			if pass == "rows" {
+				a.rowFailures++
+			}
+		}
+	}()
 	if err := writeJSON(dir, pass+"-request.json", request); err != nil {
 		return result, err
 	}
@@ -375,6 +396,18 @@ func run(manifestPath, output string) (Summary, error) {
 			continue
 		}
 		summary.Completed++
+		if document.Date == nil {
+			summary.MissingDates++
+		}
+		if document.Total == nil {
+			summary.MissingTotals++
+		}
+		if document.Currency == nil {
+			summary.MissingCurrencies++
+		}
+		if document.ItemStatus == "contract_error" {
+			summary.ItemContractErrors++
+		}
 		if document.HeaderStatus == "success" {
 			summary.ValidHeaders++
 		}
@@ -382,10 +415,13 @@ func run(manifestPath, output string) (Summary, error) {
 			return summary, err
 		}
 		if sample.Expected != nil {
-			exact, both := compare(*sample.Expected, document)
+			both := matchingDateAndTotal(*sample.Expected, document)
 			both = both && !unresolved(sample, "date") && !unresolved(sample, "total")
-			if exact {
-				summary.ExactDocuments++
+			if sample.Expected.Date != nil && !unresolved(sample, "date") && equalString(sample.Expected.Date, document.Date) {
+				summary.MatchingDates++
+			}
+			if sample.Expected.Total != nil && !unresolved(sample, "total") && equalDecimal(sample.Expected.Total, document.Total) {
+				summary.MatchingTotals++
 			}
 			if both {
 				summary.CorrectDateAndTotal++
@@ -399,15 +435,19 @@ func run(manifestPath, output string) (Summary, error) {
 			if len(sample.Expected.Items) > 0 {
 				summary.Items.add(evaluateItems(sample.Expected.Items, document))
 			}
-			if err = writeJSON(dir, "evaluation.json", map[string]bool{"exact_document": exact, "correct_date_and_total": both}); err != nil {
+			if err = writeJSON(dir, "evaluation.json", map[string]bool{"correct_date_and_total": both}); err != nil {
 				return summary, err
 			}
 		}
 	}
+	summary.CallAttempts = api.calls
+	summary.CallFailures = api.failures
+	summary.RowCallAttempts = api.rowCalls
+	summary.RowCallFailures = api.rowFailures
 	summary.DiagnosticTargetsMet = summary.CorrectDateAndTotal >= 9 && summary.CorrectCurrency == 10
 	// Owner 12085: scores are diagnostic. A usable live header contract, not quality,
 	// is the integration prerequisite. Unverified item candidates remain partial/null.
-	summary.GatePassed = !manifest.Synthetic && summary.Completed == 10 && summary.ValidHeaders > 0
+	summary.GatePassed = !manifest.Synthetic && summary.Completed == 10 && summary.ValidHeaders > 0 && summary.CallFailures == 0 && summary.ItemContractErrors == 0
 	meta.FinishedAt = time.Now().UTC().Format(time.RFC3339Nano)
 	if err = writeJSON(output, "summary.json", struct {
 		Summary    Summary    `json:"summary"`
