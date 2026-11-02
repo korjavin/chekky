@@ -1,0 +1,69 @@
+// Package config validates non-secret runtime settings before any I/O starts.
+package config
+
+import (
+	"errors"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+	_ "time/tzdata"
+)
+
+const Provider = "cloudflare-workers-ai"
+const Model = "@cf/cloudflare/clairic"
+
+// Config deliberately contains no credentials. Later transports read secrets
+// from process env; stash is their source and Portainer stack.Env is the approved
+// deployment boundary. Portainer persists those values; never serialize files.
+type Config struct {
+	AllowedGroups map[int64]struct{}
+	DataDir       string
+	Provider      string
+	Model         string
+	Location      *time.Location
+}
+
+func Load(getenv func(string) string) (Config, error) {
+	c := Config{AllowedGroups: make(map[int64]struct{})}
+	groups := strings.TrimSpace(getenv("CHEKKY_ALLOWED_GROUP_IDS"))
+	if groups == "" {
+		return Config{}, errors.New("CHEKKY_ALLOWED_GROUP_IDS must contain at least one numeric group ID")
+	}
+	for _, raw := range strings.Split(groups, ",") {
+		id, err := strconv.ParseInt(strings.TrimSpace(raw), 10, 64)
+		if err != nil || id >= 0 {
+			return Config{}, errors.New("CHEKKY_ALLOWED_GROUP_IDS must contain only negative int64 group IDs")
+		}
+		c.AllowedGroups[id] = struct{}{}
+	}
+	c.DataDir = getenv("CHEKKY_DATA_DIR")
+	if !filepath.IsAbs(c.DataDir) || strings.ContainsRune(c.DataDir, 0) {
+		return Config{}, errors.New("CHEKKY_DATA_DIR must be an absolute directory path")
+	}
+	c.DataDir = filepath.Clean(c.DataDir)
+	c.Provider, c.Model = getenv("CHEKKY_PROVIDER"), getenv("CHEKKY_MODEL")
+	if c.Provider != Provider || c.Model != Model {
+		return Config{}, errors.New("CHEKKY_PROVIDER and CHEKKY_MODEL must select the approved Workers AI Clairic model")
+	}
+	zone := getenv("CHEKKY_TIMEZONE")
+	if zone == "" {
+		zone = "Europe/Berlin"
+	}
+	if zone != "Europe/Berlin" {
+		return Config{}, errors.New("CHEKKY_TIMEZONE must be Europe/Berlin")
+	}
+	var err error
+	c.Location, err = time.LoadLocation(zone)
+	if err != nil {
+		return Config{}, errors.New("Europe/Berlin timezone unavailable")
+	}
+	return c, nil
+}
+
+// Allows must be checked before ingress work and before every outgoing action.
+// A zero Config fails closed too.
+func (c Config) Allows(chatID int64) bool {
+	_, ok := c.AllowedGroups[chatID]
+	return chatID < 0 && ok
+}
