@@ -24,7 +24,14 @@ func run(ctx context.Context, getenv func(string) string, out io.Writer) error {
 		return fmt.Errorf("initialize local storage failed")
 	}
 	defer db.Close()
-	_, err = fmt.Fprintln(out, "Foundation ready; Telegram polling and extraction are not implemented yet.")
+	blobs, err := storage.NewBlobStore(cfg.DataDir, db)
+	if err != nil {
+		return fmt.Errorf("initialize original storage failed")
+	}
+	if _, err := blobs.Recover(ctx); err != nil {
+		return fmt.Errorf("verify original storage failed; stored acknowledgments blocked")
+	}
+	_, err = fmt.Fprintln(out, "Local storage verified; Telegram polling and extraction are not implemented yet.")
 	return err
 }
 
