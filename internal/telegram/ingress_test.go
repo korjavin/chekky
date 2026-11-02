@@ -450,7 +450,10 @@ func TestRefreshedGetFileIDPreservesSourceProvenance(t *testing.T) {
 func TestPhotoSelectionUsesAreaBeforeSizeAndSizeForTies(t *testing.T) {
 	for _, tc := range []struct{ name, photos, wantID, wantUniqueID string }{
 		{"small_first", `[{"file_id":"small","file_unique_id":"small-unique","width":100,"height":120,"file_size":25},{"file_id":"large","file_unique_id":"large-unique","width":1000,"height":1200,"file_size":18}]`, "large", "large-unique"},
+		{"large_first_small_last", `[{"file_id":"large","file_unique_id":"large-unique","width":1000,"height":1200,"file_size":18},{"file_id":"small","file_unique_id":"small-unique","width":100,"height":120,"file_size":25}]`, "large", "large-unique"},
+		{"largest_in_middle", `[{"file_id":"small","file_unique_id":"small-unique","width":100,"height":120,"file_size":25},{"file_id":"large","file_unique_id":"large-unique","width":1000,"height":1200,"file_size":18},{"file_id":"medium","file_unique_id":"medium-unique","width":500,"height":600,"file_size":30}]`, "large", "large-unique"},
 		{"equal_area_larger_size_second", `[{"file_id":"smaller-bytes","file_unique_id":"smaller-unique","width":1000,"height":1200,"file_size":12},{"file_id":"larger-bytes","file_unique_id":"larger-unique","width":1200,"height":1000,"file_size":18}]`, "larger-bytes", "larger-unique"},
+		{"equal_area_larger_size_first", `[{"file_id":"larger-bytes","file_unique_id":"larger-unique","width":1200,"height":1000,"file_size":18},{"file_id":"smaller-bytes","file_unique_id":"smaller-unique","width":1000,"height":1200,"file_size":12}]`, "larger-bytes", "larger-unique"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			p, db := testPoller(t, t.TempDir())
