@@ -9,6 +9,7 @@ import (
 	"image/png"
 	"io"
 	"net/http"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -90,6 +91,28 @@ func TestRequestAndSafeRows(t *testing.T) {
 	}
 	if r.Provenance.Images[0].SHA256 == "" || r.Provenance.PromptSHA256 == "" || r.Provenance.SchemaSHA256 == "" || r.Provenance.FinishedAt.IsZero() || len(r.RawRequest) == 0 || len(r.RawResponse) == 0 {
 		t.Fatal("missing private provenance")
+	}
+}
+
+func TestCapturedSyntheticEnvelope(t *testing.T) {
+	b, e := os.ReadFile("testdata/message-synthetic.json")
+	if e != nil {
+		t.Fatal(e)
+	}
+	r, e := clientFor(t, string(b), 200).Extract(context.Background(), testInput())
+	if e != nil || !r.Activatable() || len(r.Rows) != 1 || r.Usage.InputTokens != 100 || r.Usage.OutputTokens != 80 {
+		t.Fatalf("captured envelope: %s %v", r.Status, e)
+	}
+	// stop_details refusal also wins when an envelope says end_turn.
+	refusal := strings.Replace(string(b), `"stop_details": null`, `"stop_details": {"type":"refusal"}`, 1)
+	r, e = clientFor(t, refusal, 200).Extract(context.Background(), testInput())
+	if e == nil || r.Failure.Code != "refusal" || len(r.Rows) != 0 {
+		t.Fatal("ignored refusal details")
+	}
+	truncated := strings.Replace(string(b), `"stop_reason": "end_turn"`, `"stop_reason": "max_tokens"`, 1)
+	r, e = clientFor(t, truncated, 200).Extract(context.Background(), testInput())
+	if e == nil || r.Failure.Code != "truncated" || r.Usage.OutputTokens != 80 {
+		t.Fatal("truncation lost or usage discarded")
 	}
 }
 func TestContractFailures(t *testing.T) {

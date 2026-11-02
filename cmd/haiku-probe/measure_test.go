@@ -76,4 +76,13 @@ func TestPrivateOutput(t *testing.T) {
 	if d.Mode().Perm() != 0700 || f.Mode().Perm() != 0600 {
 		t.Fatal("private permissions lost")
 	}
+	raw := []byte("{ \"synthetic\": true }\n")
+	h, e := writePrivateBytes(dir, "manifest-copy.json", raw)
+	if e != nil {
+		t.Fatal(e)
+	}
+	actual, e := os.ReadFile(filepath.Join(dir, "manifest-copy.json"))
+	if e != nil || string(actual) != string(raw) || h != hash(raw) {
+		t.Fatal("changed frozen manifest bytes")
+	}
 }

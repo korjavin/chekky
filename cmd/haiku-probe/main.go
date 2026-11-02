@@ -163,6 +163,9 @@ func writePrivate(dir, name string, v any) (string, error) {
 	if e != nil {
 		return "", errors.New("evidence_encode")
 	}
+	return writePrivateBytes(dir, name, b)
+}
+func writePrivateBytes(dir, name string, b []byte) (string, error) {
 	f, e := os.OpenFile(filepath.Join(dir, name), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
 	if e != nil {
 		return "", errors.New("evidence_create")
@@ -275,7 +278,7 @@ func run(path, output string, budget time.Duration) error {
 	if r.BinarySHA == "" {
 		return errors.New("executable_provenance_required")
 	}
-	if _, e = writePrivate(dir, "frozen-manifest-copy.json", json.RawMessage(manifestBytes)); e != nil {
+	if _, e = writePrivateBytes(dir, "frozen-manifest-copy.json", manifestBytes); e != nil {
 		return e
 	}
 	for i, in := range inputs {

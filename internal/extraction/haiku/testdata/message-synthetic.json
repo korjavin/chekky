@@ -1,0 +1,26 @@
+{
+  "id": "msg_synthetic_capture",
+  "type": "message",
+  "role": "assistant",
+  "model": "claude-haiku-5-5",
+  "container": null,
+  "diagnostics": null,
+  "content": [
+    {"type": "thinking", "thinking": "Synthetic fixture only.", "signature": "synthetic_signature"},
+    {"type": "text", "text": "{\"complete\":true,\"rows\":[{\"ordinal\":1,\"image_index\":1,\"name\":\"Synthetic apples\",\"quantity\":\"0.500\",\"unit_price\":\"2.40\",\"line_total\":\"1.20\",\"category\":\"groceries\"}]}"}
+  ],
+  "stop_details": null,
+  "stop_reason": "end_turn",
+  "stop_sequence": null,
+  "usage": {
+    "input_tokens": 100,
+    "output_tokens": 80,
+    "cache_creation_input_tokens": 0,
+    "cache_read_input_tokens": 0,
+    "cache_creation": {"ephemeral_5m_input_tokens": 0, "ephemeral_1h_input_tokens": 0},
+    "inference_geo": "global",
+    "output_tokens_details": {"thinking_tokens": 10},
+    "service_tier": "standard",
+    "speed": "standard"
+  }
+}
