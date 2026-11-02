@@ -174,7 +174,11 @@ func (c *Client) Original(ctx context.Context, fileID, uniqueID string, declared
 	if file.FileSize != nil && *file.FileSize > MaxFileSize {
 		return nil, ErrOversize
 	}
-	if file.FileID != fileID || file.FileUniqueID != uniqueID || !validFilePath(file.FilePath) || (file.FileSize != nil && *file.FileSize <= 0) {
+	// A file can have several valid file_ids, even for the same bot. getFile
+	// returns a File, not a promised echo of the requested ID; file_unique_id
+	// supplies stable identity. Keep the original source's file_id immutable.
+	// https://core.telegram.org/bots/api#sending-files and #file.
+	if file.FileID == "" || file.FileUniqueID != uniqueID || !validFilePath(file.FilePath) || (file.FileSize != nil && *file.FileSize <= 0) {
 		return nil, ErrProtocol
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+"/file/bot"+c.token+"/"+file.FilePath, nil)

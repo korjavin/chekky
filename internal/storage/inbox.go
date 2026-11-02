@@ -3,6 +3,7 @@ package storage
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"reflect"
 
@@ -10,6 +11,10 @@ import (
 )
 
 const MaxFetchAttempts = 3
+
+// ErrTelegramIntentConflict is a safe input rejection, not a disk/DB failure.
+// It deliberately contains no conflicting attachment metadata.
+var ErrTelegramIntentConflict = errors.New("Telegram attachment conflicts with existing intent")
 
 // InboxEntry holds only accepted attachment intent and capture outcome. It is
 // not an extraction job or a notification acknowledgment.
@@ -62,7 +67,7 @@ func (s *Store) AcceptTelegram(ctx context.Context, expectedOffset, nextOffset i
 			var existing contracts.Source
 			existing, err = readSource(ctx, tx, id)
 			if err == nil && !sameProvenance(existing, *source) {
-				return fmt.Errorf("inbox provenance conflict")
+				return ErrTelegramIntentConflict
 			}
 		}
 		if err != nil {
@@ -74,7 +79,7 @@ func (s *Store) AcceptTelegram(ctx context.Context, expectedOffset, nextOffset i
 		if err == sql.ErrNoRows {
 			_, err = tx.ExecContext(ctx, `INSERT INTO telegram_inbox(source_id, chat_type, declared_size) VALUES (?, ?, ?)`, id, chatType, size)
 		} else if err == nil && (oldType != chatType || !reflect.DeepEqual(oldSize, size)) {
-			return fmt.Errorf("inbox metadata conflict")
+			return ErrTelegramIntentConflict
 		}
 		if err != nil {
 			return err
@@ -106,7 +111,11 @@ func (s *Store) TelegramInbox(ctx context.Context) ([]InboxEntry, error) {
 }
 
 // BeginTelegramFetch persists the bounded attempt before network activity so a
-// crash/restart cannot create an unbounded retry loop.
+// crash/restart cannot create an unbounded retry loop. It sets fetch_failed
+// BEFORE the request as a conservative, non-captured state, also covering an
+// in-flight/interrupted download or a later local capture failure. It is not a
+// terminal fetch outcome until FetchAttempts reaches MaxFetchAttempts. Recovery
+// may still verify a stored original and finish its captured inbox handoff.
 func (s *Store) BeginTelegramFetch(ctx context.Context, sourceID int64) error {
 	res, err := s.db.ExecContext(ctx, `UPDATE telegram_inbox SET fetch_attempts = fetch_attempts + 1, outcome = 'fetch_failed' WHERE source_id = ? AND outcome IN ('pending', 'fetch_failed') AND fetch_attempts < ?`, sourceID, MaxFetchAttempts)
 	if err != nil {

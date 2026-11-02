@@ -114,12 +114,27 @@ size and `getFile` size are checked before fetching; the body is bounded to that
 limit plus one detection byte, then its actual length must match any supplied
 sizes. Missing optional Telegram sizes are supported. Accepted bytes are kept
 unchanged. HTTP redirects and external/escaping file paths are refused.
+`getFile` may return another valid `file_id` for the same `file_unique_id`;
+the returned ID must be nonempty and the stable unique ID must match. Download
+uses the validated returned path while source provenance keeps its original ID.
 An `oversize` inbox outcome is distinct from `fetch_failed`; neither claims the
-original was saved. Each original gets at most three persisted fetch attempts,
-including attempts interrupted by shutdown; restart preserves the budget.
+original was saved. `BeginTelegramFetch` writes `fetch_failed` **before** the
+request: it conservatively covers in-flight/interrupted fetches and local capture
+failures too. It is retryable while `fetch_attempts < 3`; at three attempts the
+automatic fetch budget is exhausted. A crash can also leave a stored original
+with this unfinished inbox outcome: recovery verifies the bytes before marking
+it `captured`, without refetching or consuming another attempt. Consumers must
+read the attempt count and verified source state together, rather than treating
+`fetch_failed` alone as a terminal result or evidence that bytes are absent.
+Each original gets at most three persisted fetch attempts, including attempts
+interrupted by shutdown; restart preserves the budget.
 Retries use bounded backoff and Telegram `retry_after` (capped at five minutes).
 Exhausted entries remain durable for operator recovery and later worker policy;
-this bead adds no retry CLI or notification implementation. Storage/integrity
+each exhausted unsaved source emits a fixed operator recovery warning once per
+process, including when found at startup. Further polls suppress that warning;
+the next restart surfaces it again if unresolved. This also covers an interrupted
+last attempt or a last attempt stopped by auth/409 or local capture failure.
+This bead adds no retry CLI or notification implementation. Storage/integrity
 failure stops ingestion rather than acknowledging a failed save. If the allowlist
 changes, pending captures are re-gated before any new download/capture work.
 

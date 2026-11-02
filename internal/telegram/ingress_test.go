@@ -55,7 +55,7 @@ func TestHTTPAllowlistAlbumsAndIndependentCapture(t *testing.T) {
 	ctx := context.Background()
 	p, db := testPoller(t, t.TempDir())
 	updates := []Update{
-		fixtureUpdate(t, 100, 10, `"photo":[{"file_id":"same-file","file_unique_id":"same-unique","width":1000,"height":1200,"file_size":18},{"file_id":"small-variant","file_unique_id":"small","width":100,"height":120,"file_size":3}]`),
+		fixtureUpdate(t, 100, 10, `"photo":[{"file_id":"small-variant","file_unique_id":"small","width":100,"height":120,"file_size":3},{"file_id":"same-file","file_unique_id":"same-unique","width":1000,"height":1200,"file_size":18}]`),
 	}
 	// Three receipts in one album and two photos of a partial receipt are five
 	// independent documents, even with identical file IDs and identical bytes.
@@ -367,10 +367,105 @@ func TestTelegram409DuringCaptureStopsImmediately(t *testing.T) {
 func TestPollCancellationInterruptsBackoff(t *testing.T) {
 	p, _ := testPoller(t, t.TempDir())
 	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	returnedRetry := make(chan struct{})
+	done := make(chan error, 1)
 	p.wait = nil
-	p.API = stubAPI{updates: func(context.Context, int64) ([]Update, error) { cancel(); return nil, ErrTransport }}
-	if err := p.Run(ctx); !errors.Is(err, context.Canceled) {
-		t.Fatal("shutdown did not interrupt poll backoff")
+	p.API = stubAPI{updates: func(context.Context, int64) ([]Update, error) {
+		close(returnedRetry)
+		return nil, &apiError{code: 429, retryAfter: 300 * time.Second}
+	}}
+	go func() { done <- p.Run(ctx) }()
+	select {
+	case <-returnedRetry:
+	case <-time.After(2 * time.Second):
+		t.Fatal("poller did not reach rate-limit backoff")
+	}
+	// Cancel from outside Run, with a five-minute retry pending. An
+	// uninterruptible sleep must fail the short shutdown deadline below.
+	cancel()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatal("shutdown did not preserve cancellation")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("shutdown did not promptly interrupt backoff")
+	}
+}
+
+func TestRefreshedGetFileIDPreservesSourceProvenance(t *testing.T) {
+	// Synthetic PhotoSize -> getFile -> File exchange. The primary contract
+	// permits multiple valid file_ids per file, while file_unique_id is stable:
+	// https://core.telegram.org/bots/api#sending-files and #file. getFile returns
+	// a File without promising to echo its input: #getfile.
+	const submittedID = "AgACAgIAAxkBAAIBsyntheticSubmitted"
+	const refreshedID = "AgACAgIAAxkBAAIBsyntheticRefreshed"
+	const uniqueID = "AQADsyntheticStable"
+	ctx := context.Background()
+	p, db := testPoller(t, t.TempDir())
+	u := fixtureUpdate(t, 100, 10, fmt.Sprintf(`"photo":[{"file_id":%q,"file_unique_id":%q,"width":1000,"height":1200,"file_size":18}]`, submittedID, uniqueID))
+	if err := p.Ingress.Accept(ctx, 0, u); err != nil {
+		t.Fatal(err)
+	}
+	downloads := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/bot123:synthetic/getFile":
+			var request struct {
+				FileID string `json:"file_id"`
+			}
+			if json.NewDecoder(r.Body).Decode(&request) != nil || request.FileID != submittedID {
+				t.Error("request replaced immutable source file ID")
+			}
+			fmt.Fprintf(w, `{"ok":true,"result":{"file_id":%q,"file_unique_id":%q,"file_size":18,"file_path":"photos/file_42.jpg"}}`, refreshedID, uniqueID)
+		case "/file/bot123:synthetic/photos/file_42.jpg":
+			downloads++
+			io.WriteString(w, "synthetic-original")
+		default:
+			t.Error("unexpected request")
+			w.WriteHeader(500)
+		}
+	}))
+	defer server.Close()
+	client := NewClient("123:synthetic")
+	client.baseURL = server.URL
+	p.API = client
+	if err := p.CapturePending(ctx); err != nil {
+		t.Fatal(err)
+	}
+	entries, err := db.TelegramInbox(ctx)
+	if err != nil || len(entries) != 1 || entries[0].Outcome != "captured" || entries[0].FetchAttempts != 1 || downloads != 1 {
+		t.Fatal("refreshed ID was not captured in one attempt")
+	}
+	source, err := db.Source(ctx, entries[0].SourceID)
+	if err != nil || source.FileID != submittedID || source.FileUniqueID != uniqueID || source.Key.MessageID != 10 || source.UpdateID != 100 {
+		t.Fatal("getFile refresh rewrote provenance")
+	}
+	if _, err := p.Blobs.Recover(ctx); err != nil {
+		t.Fatal("capture journal no longer matches source provenance", err)
+	}
+}
+
+func TestPhotoSelectionUsesAreaBeforeSizeAndSizeForTies(t *testing.T) {
+	for _, tc := range []struct{ name, photos, wantID, wantUniqueID string }{
+		{"small_first", `[{"file_id":"small","file_unique_id":"small-unique","width":100,"height":120,"file_size":25},{"file_id":"large","file_unique_id":"large-unique","width":1000,"height":1200,"file_size":18}]`, "large", "large-unique"},
+		{"equal_area_larger_size_second", `[{"file_id":"smaller-bytes","file_unique_id":"smaller-unique","width":1000,"height":1200,"file_size":12},{"file_id":"larger-bytes","file_unique_id":"larger-unique","width":1200,"height":1000,"file_size":18}]`, "larger-bytes", "larger-unique"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p, db := testPoller(t, t.TempDir())
+			if err := p.Ingress.Accept(context.Background(), 0, fixtureUpdate(t, 100, 10, `"photo":`+tc.photos)); err != nil {
+				t.Fatal(err)
+			}
+			sources, err := db.Sources(context.Background())
+			if err != nil || len(sources) != 1 || sources[0].FileID != tc.wantID || sources[0].FileUniqueID != tc.wantUniqueID {
+				t.Fatal("wrong variant persisted as immutable source")
+			}
+			entries, err := db.TelegramInbox(context.Background())
+			if err != nil || len(entries) != 1 || entries[0].DeclaredSize == nil || *entries[0].DeclaredSize != 18 {
+				t.Fatal("inbox did not retain selected variant size")
+			}
+		})
 	}
 }
 

@@ -24,6 +24,9 @@ type Poller struct {
 	API      API
 	Operator io.Writer
 	wait     func(context.Context, time.Duration) error
+	// Operator warnings are once per source per process, including unresolved
+	// entries found at restart. This is diagnostic suppression, not retry state.
+	reportedExhausted map[int64]bool
 }
 
 // Keep ordinary shutdown recognizable even when it interrupts a local storage
@@ -72,6 +75,15 @@ func (p *Poller) Run(ctx context.Context) error {
 				return ErrProtocol
 			}
 			if err := p.Ingress.Accept(ctx, offset, update); err != nil {
+				if ctx.Err() != nil {
+					return ctx.Err()
+				}
+				if errors.Is(err, ErrProtocol) {
+					return ErrProtocol
+				}
+				if errors.Is(err, storage.ErrTelegramIntentConflict) {
+					return storage.ErrTelegramIntentConflict
+				}
 				return localError(ctx, "persist Telegram inbox/cursor failed")
 			}
 			offset = update.UpdateID + 1
@@ -112,6 +124,12 @@ func (p *Poller) CapturePending(ctx context.Context) error {
 		}
 		if entry.DeclaredSize != nil && *entry.DeclaredSize > MaxFileSize {
 			if err := p.finish(ctx, source.ID, "oversize"); err != nil {
+				return err
+			}
+			continue
+		}
+		if entry.FetchAttempts >= storage.MaxFetchAttempts {
+			if err := p.reportExhausted(ctx, source.ID); err != nil {
 				return err
 			}
 			continue
@@ -159,15 +177,28 @@ func (p *Poller) finish(ctx context.Context, sourceID int64, outcome string) err
 	if err := p.Ingress.Store.FinishTelegramCapture(ctx, sourceID, outcome); err != nil {
 		return localError(ctx, "persist capture outcome failed")
 	}
+	if outcome == "fetch_failed" {
+		return p.reportExhausted(ctx, sourceID)
+	}
 	if p.Operator != nil {
 		// Fixed messages only: no source IDs, content, file names, URLs or errors.
-		message := "Telegram capture fetch_failed; original not saved; operator recovery required."
-		if outcome == "oversize" {
-			message = "Telegram capture oversize; original not saved; hosted limit is 20 MB."
-		}
-		if _, err := fmt.Fprintln(p.Operator, message); err != nil {
+		if _, err := fmt.Fprintln(p.Operator, "Telegram capture oversize; original not saved; hosted limit is 20 MB."); err != nil {
 			return localError(ctx, "write operator status failed")
 		}
 	}
+	return nil
+}
+
+func (p *Poller) reportExhausted(ctx context.Context, sourceID int64) error {
+	if p.reportedExhausted[sourceID] || p.Operator == nil {
+		return nil
+	}
+	if _, err := fmt.Fprintln(p.Operator, "Telegram capture attempts exhausted; original not saved; operator recovery required."); err != nil {
+		return localError(ctx, "write operator status failed")
+	}
+	if p.reportedExhausted == nil {
+		p.reportedExhausted = make(map[int64]bool)
+	}
+	p.reportedExhausted[sourceID] = true
 	return nil
 }
