@@ -1,8 +1,9 @@
-// chekky currently initializes the foundation only. It performs no network I/O.
+// chekky runs one allowlisted Telegram poller after local capture recovery.
 package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -11,13 +12,27 @@ import (
 
 	"github.com/korjavin/chekky/internal/config"
 	"github.com/korjavin/chekky/internal/storage"
+	"github.com/korjavin/chekky/internal/telegram"
 )
 
 func run(ctx context.Context, getenv func(string) string, out io.Writer) error {
+	return runWithAPI(ctx, getenv, out, func(token string) telegram.API { return telegram.NewClient(token) })
+}
+
+func runWithAPI(ctx context.Context, getenv func(string) string, out io.Writer, newAPI func(string) telegram.API) error {
 	cfg, err := config.Load(getenv)
 	if err != nil {
 		return err
 	}
+	token, err := config.TelegramToken(getenv)
+	if err != nil {
+		return err
+	}
+	lock, err := processLock(cfg.DataDir)
+	if err != nil {
+		return err
+	}
+	defer lock.Close()
 	db, err := storage.Open(ctx, cfg.DataDir)
 	if err != nil {
 		// Do not emit filesystem paths, stored content or driver error values.
@@ -31,7 +46,14 @@ func run(ctx context.Context, getenv func(string) string, out io.Writer) error {
 	if _, err := blobs.Recover(ctx); err != nil {
 		return fmt.Errorf("verify original storage failed; stored acknowledgments blocked")
 	}
-	_, err = fmt.Fprintln(out, "Local storage verified; Telegram polling and extraction are not implemented yet.")
+	if _, err := fmt.Fprintln(out, "Local storage verified; starting allowlisted Telegram ingestion."); err != nil {
+		return fmt.Errorf("write startup status failed")
+	}
+	poller := &telegram.Poller{Ingress: &telegram.Ingress{Gate: cfg, Store: db}, Blobs: blobs, API: newAPI(token), Operator: out}
+	err = poller.Run(ctx)
+	if ctx.Err() != nil && (errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)) {
+		return nil
+	}
 	return err
 }
 

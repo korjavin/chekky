@@ -1,0 +1,248 @@
+package telegram
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"net/url"
+	"strings"
+	"time"
+)
+
+// Hosted Bot API contract: https://core.telegram.org/bots/api#getfile.
+// Use a conservative decimal 20 MB ceiling for transport and in-memory reads.
+const MaxFileSize int64 = 20_000_000
+
+var (
+	ErrConflict  = errors.New("Telegram 409: stop polling; check for another poller or webhook")
+	ErrOversize  = errors.New("Telegram original exceeds hosted download limit; not saved")
+	ErrFetch     = errors.New("Telegram original fetch failed; not saved")
+	ErrProtocol  = errors.New("Telegram returned an invalid response")
+	ErrTransport = errors.New("Telegram transport failed")
+	ErrAuth      = errors.New("Telegram authorization failed")
+)
+
+type Chat struct {
+	ID   int64  `json:"id"`
+	Type string `json:"type"`
+}
+
+type Attachment struct {
+	FileID       string `json:"file_id"`
+	FileUniqueID string `json:"file_unique_id"`
+	FileSize     *int64 `json:"file_size"`
+	Width        int64  `json:"width"`
+	Height       int64  `json:"height"`
+	MIMEType     string `json:"mime_type"`
+	FileName     string `json:"file_name"`
+}
+
+type Message struct {
+	MessageID    int64        `json:"message_id"`
+	Date         int64        `json:"date"`
+	Chat         Chat         `json:"chat"`
+	MediaGroupID *string      `json:"media_group_id"`
+	Photo        []Attachment `json:"photo"`
+	Document     *Attachment  `json:"document"`
+}
+
+type Update struct {
+	UpdateID int64    `json:"update_id"`
+	Message  *Message `json:"message"`
+}
+
+type File struct {
+	FileID       string `json:"file_id"`
+	FileUniqueID string `json:"file_unique_id"`
+	FileSize     *int64 `json:"file_size"`
+	FilePath     string `json:"file_path"`
+}
+
+type apiError struct {
+	code       int
+	retryAfter time.Duration
+}
+
+func (e *apiError) Error() string { return "Telegram API request failed" }
+
+type Client struct {
+	token   string
+	baseURL string
+	http    *http.Client
+}
+
+func NewClient(token string) *Client {
+	return &Client{token: token, baseURL: "https://api.telegram.org", http: &http.Client{
+		Timeout: 60 * time.Second,
+		// Never forward a credential-bearing path to a redirect destination.
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}}
+}
+
+func responseError(status int) error {
+	switch status {
+	case 409:
+		return ErrConflict
+	case 401, 403:
+		return ErrAuth
+	default:
+		return &apiError{code: status}
+	}
+}
+
+func (c *Client) call(ctx context.Context, method string, request, result any) error {
+	body, err := json.Marshal(request)
+	if err != nil {
+		return ErrProtocol
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+"/bot"+c.token+"/"+method, bytes.NewReader(body))
+	if err != nil {
+		return ErrTransport
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := c.http.Do(req)
+	if err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return ErrTransport // url.Error may contain the token: never wrap it.
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode == 409 || resp.StatusCode == 401 || resp.StatusCode == 403 {
+		return responseError(resp.StatusCode)
+	}
+	var envelope struct {
+		OK          bool            `json:"ok"`
+		Result      json.RawMessage `json:"result"`
+		ErrorCode   int             `json:"error_code"`
+		Description string          `json:"description"`
+		Parameters  struct {
+			RetryAfter int `json:"retry_after"`
+		} `json:"parameters"`
+	}
+	data, err := io.ReadAll(io.LimitReader(resp.Body, 8_000_001))
+	if err != nil || len(data) > 8_000_000 || json.Unmarshal(data, &envelope) != nil {
+		if resp.StatusCode != http.StatusOK {
+			return responseError(resp.StatusCode)
+		}
+		return ErrProtocol
+	}
+	if !envelope.OK {
+		if method == "getFile" && envelope.ErrorCode == 400 && envelope.Description == "Bad Request: file is too big" {
+			return ErrOversize
+		}
+		err := responseError(envelope.ErrorCode)
+		if api, ok := err.(*apiError); ok && envelope.Parameters.RetryAfter > 0 {
+			api.retryAfter = time.Duration(min(envelope.Parameters.RetryAfter, 300)) * time.Second
+		}
+		return err
+	}
+	if resp.StatusCode != http.StatusOK {
+		return responseError(resp.StatusCode)
+	}
+	if len(envelope.Result) == 0 || bytes.Equal(envelope.Result, []byte("null")) || json.Unmarshal(envelope.Result, result) != nil {
+		return ErrProtocol
+	}
+	return nil
+}
+
+func (c *Client) Updates(ctx context.Context, offset int64) ([]Update, error) {
+	var updates []Update
+	err := c.call(ctx, "getUpdates", struct {
+		Offset         int64    `json:"offset"`
+		Limit          int      `json:"limit"`
+		Timeout        int      `json:"timeout"`
+		AllowedUpdates []string `json:"allowed_updates"`
+	}{offset, 100, 30, []string{"message"}}, &updates)
+	return updates, err
+}
+
+func (c *Client) Original(ctx context.Context, fileID, uniqueID string, declaredSize *int64) ([]byte, error) {
+	if declaredSize != nil && *declaredSize > MaxFileSize {
+		return nil, ErrOversize
+	}
+	var file File
+	err := c.call(ctx, "getFile", struct {
+		FileID string `json:"file_id"`
+	}{fileID}, &file)
+	if err != nil {
+		return nil, err
+	}
+	if file.FileSize != nil && *file.FileSize > MaxFileSize {
+		return nil, ErrOversize
+	}
+	if file.FileID != fileID || file.FileUniqueID != uniqueID || !validFilePath(file.FilePath) || (file.FileSize != nil && *file.FileSize <= 0) {
+		return nil, ErrProtocol
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+"/file/bot"+c.token+"/"+file.FilePath, nil)
+	if err != nil {
+		return nil, ErrTransport
+	}
+	resp, err := c.http.Do(req)
+	if err != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		return nil, ErrTransport
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, responseError(resp.StatusCode)
+	}
+	if resp.ContentLength > MaxFileSize {
+		return nil, ErrOversize
+	}
+	data, err := io.ReadAll(io.LimitReader(resp.Body, MaxFileSize+1))
+	if int64(len(data)) > MaxFileSize {
+		return nil, ErrOversize
+	}
+	if err != nil || len(data) == 0 {
+		return nil, ErrFetch
+	}
+	for _, size := range []*int64{declaredSize, file.FileSize} {
+		if size != nil && *size != int64(len(data)) {
+			return nil, ErrFetch
+		}
+	}
+	return data, nil
+}
+
+func validFilePath(path string) bool {
+	if path == "" || strings.HasPrefix(path, "/") {
+		return false
+	}
+	parsed, err := url.Parse(path)
+	if err != nil || parsed.IsAbs() || parsed.RawQuery != "" || parsed.Fragment != "" {
+		return false
+	}
+	for _, part := range strings.Split(path, "/") {
+		if part == "" || part == "." || part == ".." {
+			return false
+		}
+		for _, ch := range part {
+			if !(ch >= 'a' && ch <= 'z' || ch >= 'A' && ch <= 'Z' || ch >= '0' && ch <= '9' || ch == '_' || ch == '-' || ch == '.') {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func fatalAPI(err error) bool {
+	if errors.Is(err, ErrConflict) || errors.Is(err, ErrAuth) {
+		return true
+	}
+	var api *apiError
+	return errors.As(err, &api) && api.code >= 400 && api.code < 500 && api.code != 429
+}
+
+func retryDelay(err error, attempt int) time.Duration {
+	var api *apiError
+	if errors.As(err, &api) && api.retryAfter > 0 {
+		return api.retryAfter
+	}
+	return time.Second * time.Duration(1<<min(attempt, 5))
+}

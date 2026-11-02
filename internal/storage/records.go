@@ -15,10 +15,18 @@ import (
 // only after durable publication. Do not insert stored metadata directly here.
 // A duplicate occurrence returns an error rather than overwriting provenance.
 func (s *Store) RecordSource(ctx context.Context, source contracts.Source) (int64, error) {
+	return insertSource(ctx, s.db, source)
+}
+
+type sourceInserter interface {
+	ExecContext(context.Context, string, ...any) (sql.Result, error)
+}
+
+func insertSource(ctx context.Context, db sourceInserter, source contracts.Source) (int64, error) {
 	if source.ReceivedAt.IsZero() {
 		return 0, fmt.Errorf("source requires received time")
 	}
-	res, err := s.db.ExecContext(ctx, `INSERT INTO sources
+	res, err := db.ExecContext(ctx, `INSERT INTO sources
 		(chat_id, message_id, attachment_index, update_id, media_group_id, file_id, file_unique_id, kind, mime_type, received_at, status, sha256, blob_path, byte_size)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		source.Key.ChatID, source.Key.MessageID, source.Key.AttachmentIndex, source.UpdateID,
@@ -31,9 +39,17 @@ func (s *Store) RecordSource(ctx context.Context, source contracts.Source) (int6
 }
 
 func (s *Store) Source(ctx context.Context, id int64) (contracts.Source, error) {
+	return readSource(ctx, s.db, id)
+}
+
+type sourceReader interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}
+
+func readSource(ctx context.Context, db sourceReader, id int64) (contracts.Source, error) {
 	var source contracts.Source
 	var received int64
-	err := s.db.QueryRowContext(ctx, `SELECT id, chat_id, message_id, attachment_index, update_id, media_group_id, file_id, file_unique_id, kind, mime_type, received_at, status, sha256, blob_path, byte_size FROM sources WHERE id = ?`, id).
+	err := db.QueryRowContext(ctx, `SELECT id, chat_id, message_id, attachment_index, update_id, media_group_id, file_id, file_unique_id, kind, mime_type, received_at, status, sha256, blob_path, byte_size FROM sources WHERE id = ?`, id).
 		Scan(&source.ID, &source.Key.ChatID, &source.Key.MessageID, &source.Key.AttachmentIndex, &source.UpdateID,
 			&source.MediaGroupID, &source.FileID, &source.FileUniqueID, &source.Kind, &source.MIMEType,
 			&received, &source.Status, &source.SHA256, &source.BlobPath, &source.ByteSize)

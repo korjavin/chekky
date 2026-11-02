@@ -1,4 +1,4 @@
-// Package config validates non-secret runtime settings before any I/O starts.
+// Package config validates runtime settings before any I/O starts.
 package config
 
 import (
@@ -22,6 +22,25 @@ type Config struct {
 	Provider      string
 	Model         string
 	Location      *time.Location
+}
+
+// TelegramToken reads only process environment. It is kept separate from Config
+// to prevent accidental serialization or formatting of credentials with config.
+// Stash is the source; Portainer injects the runtime environment later.
+func TelegramToken(getenv func(string) string) (string, error) {
+	token := getenv("CHEKKY_TELEGRAM_BOT_TOKEN")
+	id, secret, found := strings.Cut(token, ":")
+	valid := found && id != "" && secret != ""
+	for _, ch := range id {
+		valid = valid && ch >= '0' && ch <= '9'
+	}
+	for _, ch := range secret {
+		valid = valid && (ch >= 'a' && ch <= 'z' || ch >= 'A' && ch <= 'Z' || ch >= '0' && ch <= '9' || ch == '_' || ch == '-')
+	}
+	if !valid {
+		return "", errors.New("CHEKKY_TELEGRAM_BOT_TOKEN must be a valid Bot API token")
+	}
+	return token, nil
 }
 
 func Load(getenv func(string) string) (Config, error) {
