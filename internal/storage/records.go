@@ -10,8 +10,9 @@ import (
 	"github.com/korjavin/chekky/internal/contracts"
 )
 
-// RecordSource records metadata only. Capture (.3) must first durably save/fsync
-// the original bytes before passing status=stored. This method does no blob I/O.
+// RecordSource records metadata only and does no blob I/O. Ingestion must use
+// BlobStore.Capture, which creates pending metadata and transitions to stored
+// only after durable publication. Do not insert stored metadata directly here.
 // A duplicate occurrence returns an error rather than overwriting provenance.
 func (s *Store) RecordSource(ctx context.Context, source contracts.Source) (int64, error) {
 	if source.ReceivedAt.IsZero() {
