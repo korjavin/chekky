@@ -7,6 +7,7 @@ import (
 	"io"
 	"regexp"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -42,6 +43,7 @@ func uniqueValue(d *json.Decoder) error {
 					return err
 				}
 				key, ok := k.(string)
+				key = foldedKey(key)
 				if !ok || seen[key] {
 					return errors.New("duplicate_json_key")
 				}
@@ -64,6 +66,23 @@ func uniqueValue(d *json.Decoder) error {
 	return err
 }
 
+// encoding/json matches struct fields using Unicode simple case folding.
+// Canonicalize the whole fold cycle, including long-s/Kelvin aliases that
+// strings.ToLower alone would miss. This is linear in the bounded JSON size.
+func foldedKey(key string) string {
+	var b strings.Builder
+	for _, r := range key {
+		minimum := r
+		for f := unicode.SimpleFold(r); f != r; f = unicode.SimpleFold(f) {
+			if f < minimum {
+				minimum = f
+			}
+		}
+		b.WriteRune(minimum)
+	}
+	return b.String()
+}
+
 func validateRows(r *Result, text string, limit int) error {
 	var payload struct {
 		Complete *bool           `json:"complete"`
@@ -71,6 +90,10 @@ func validateRows(r *Result, text string, limit int) error {
 	}
 	if strictJSON([]byte(text), &payload) != nil || payload.Complete == nil || len(payload.Rows) == 0 || bytes.Equal(bytes.TrimSpace(payload.Rows), []byte("null")) {
 		return errors.New("invalid_payload")
+	}
+	var keys map[string]json.RawMessage
+	if json.Unmarshal([]byte(text), &keys) != nil || len(keys) != 2 || keys["complete"] == nil || keys["rows"] == nil {
+		return errors.New("invalid_payload_keys")
 	}
 	var candidates []json.RawMessage
 	if json.Unmarshal(payload.Rows, &candidates) != nil {

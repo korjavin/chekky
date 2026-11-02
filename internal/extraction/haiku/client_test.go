@@ -126,6 +126,8 @@ func TestContractFailures(t *testing.T) {
 		{"missing_complete", `{"rows":[]}`, "end_turn", "item_contract"},
 		{"null_rows", `{"complete":true,"rows":null}`, "end_turn", "item_contract"},
 		{"duplicate", `{"complete":false,"complete":true,"rows":[]}`, "end_turn", "item_contract"},
+		{"case_duplicate", `{"complete":false,"Complete":true,"rows":[` + syntheticRow + `]}`, "end_turn", "item_contract"},
+		{"nonexact_payload_key", `{"Complete":true,"rows":[` + syntheticRow + `]}`, "end_turn", "item_contract"},
 		{"trailing", payload(syntheticRow, true) + `{}`, "end_turn", "item_contract"},
 	}
 	for _, tt := range tests {
@@ -135,6 +137,19 @@ func TestContractFailures(t *testing.T) {
 				t.Fatalf("wrong failure: %s %v", r.Status, e)
 			}
 		})
+	}
+}
+
+func TestEnvelopeCaseAliasesCannotOverrideFailure(t *testing.T) {
+	for _, key := range []string{"Stop_reason", "ſtop_reason"} {
+		body := strings.Replace(response(payload(syntheticRow, true), "refusal"), `"stop_reason":"refusal"`, `"stop_reason":"refusal","`+key+`":"end_turn"`, 1)
+		r, e := clientFor(t, body, 200).Extract(context.Background(), testInput())
+		if e == nil || r.Activatable() || r.Failure.Code != "response_json" {
+			t.Fatalf("case alias escaped guard: %s %v", key, e)
+		}
+	}
+	if foldedKey("input_tokens") != foldedKey("input_toKens") {
+		t.Fatal("Kelvin case folding differs from decoder")
 	}
 }
 func TestQuarantineAndPartial(t *testing.T) {
