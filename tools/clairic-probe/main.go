@@ -84,20 +84,21 @@ type Summary struct {
 	ItemContractErrors       int       `json:"item_contract_errors"`
 }
 type Experiment struct {
-	StartedAt          string `json:"started_at"`
-	FinishedAt         string `json:"finished_at"`
-	Commit             string `json:"git_commit"`
-	Dirty              bool   `json:"git_dirty"`
-	GoVersion          string `json:"go_version"`
-	Renderer           string `json:"renderer"`
-	TokenKey           string `json:"token_key"`
-	AccountKey         string `json:"account_key"`
-	ManifestSHA256     string `json:"manifest_sha256"`
-	InputSchemaSHA256  string `json:"input_schema_sha256"`
-	OutputSchemaSHA256 string `json:"output_schema_sha256"`
-	Contract           string `json:"contract"`
-	Taxonomy           string `json:"taxonomy"`
-	Model              string `json:"model"`
+	StartedAt          string               `json:"started_at"`
+	FinishedAt         string               `json:"finished_at"`
+	Commit             string               `json:"git_commit"`
+	Dirty              bool                 `json:"git_dirty"`
+	GoVersion          string               `json:"go_version"`
+	Renderer           string               `json:"renderer"`
+	TokenKey           string               `json:"token_key"`
+	AccountKey         string               `json:"account_key"`
+	ManifestSHA256     string               `json:"manifest_sha256"`
+	InputSchemaSHA256  string               `json:"input_schema_sha256"`
+	OutputSchemaSHA256 string               `json:"output_schema_sha256"`
+	Contract           string               `json:"contract"`
+	Taxonomy           string               `json:"taxonomy"`
+	Model              string               `json:"model"`
+	Executable         ExecutableProvenance `json:"executable"`
 }
 
 const tokenKey = "secrets/chekky/cf-ai-token"
@@ -114,7 +115,17 @@ func main() {
 	freeze := flag.String("freeze", "", "validate and freeze a private labeled manifest before any inference")
 	manifest := flag.String("manifest", "", "frozen local manifest; private sources stay outside git")
 	output := flag.String("private-output", "", "new private directory outside every git checkout; never stdout raw responses")
+	checkProvenance := flag.Bool("check-provenance", false, "check executable/checkout provenance without credentials, files or inference")
 	flag.Parse()
+	if *checkProvenance {
+		p, err := currentProvenance()
+		_ = json.NewEncoder(os.Stdout).Encode(p)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, safeError(err))
+			os.Exit(1)
+		}
+		return
+	}
 	if *generate != "" {
 		if err := generateFixtures(*generate); err != nil {
 			fmt.Fprintln(os.Stderr, safeError(err))
@@ -349,12 +360,12 @@ func run(manifestPath, output string) (Summary, error) {
 	if err = privateDir(output); err != nil {
 		return summary, err
 	}
-	meta := experiment(b)
+	meta, provenanceErr := experiment(b)
 	if err = writeJSON(output, "experiment.json", meta); err != nil {
 		return summary, err
 	}
-	if !manifest.Synthetic && (meta.Dirty || meta.Commit == "unavailable") {
-		return summary, errors.New("scored_run_requires_clean_committed_code")
+	if provenanceErr != nil {
+		return summary, provenanceErr
 	}
 	if err = writeJSON(output, "frozen-manifest.json", manifest); err != nil {
 		return summary, err
@@ -364,6 +375,24 @@ func run(manifestPath, output string) (Summary, error) {
 		_ = writeJSON(output, "failure.json", map[string]string{"error": safeError(err)})
 		return summary, err
 	}
+	summary, err = runSamples(manifest, filepath.Dir(manifestPath), output, api)
+	if err != nil {
+		return summary, err
+	}
+	meta.FinishedAt = time.Now().UTC().Format(time.RFC3339Nano)
+	if err = writeJSON(output, "summary.json", struct {
+		Summary    Summary    `json:"summary"`
+		Experiment Experiment `json:"experiment"`
+	}{summary, meta}); err != nil {
+		return summary, err
+	}
+	return summary, nil
+}
+
+// The live and injected-transport paths share the same corpus accounting.
+func runSamples(manifest Manifest, base, output string, api *API) (Summary, error) {
+	summary := Summary{Contract: contractVersion}
+	var err error
 	summary.Synthetic = manifest.Synthetic
 	summary.Samples = len(manifest.Samples)
 	for i, sample := range manifest.Samples {
@@ -387,7 +416,15 @@ func run(manifestPath, output string) (Summary, error) {
 				summary.ReceiptDenominator++
 			}
 		}
-		document, probeErr := probeSample(api, filepath.Dir(manifestPath), dir, sample)
+		document, probeErr := probeSample(api, base, dir, sample)
+		if sample.Expected != nil && len(sample.Expected.Items) > 0 {
+			// A failed header call still owns its frozen row/case denominator.
+			if probeErr != nil {
+				summary.Items.add(evaluateItems(sample.Expected.Items, Document{}))
+			} else {
+				summary.Items.add(evaluateItems(sample.Expected.Items, document))
+			}
+		}
 		if probeErr != nil {
 			summary.Failed++
 			if err = writeJSON(dir, "failure.json", map[string]string{"error": safeError(probeErr)}); err != nil {
@@ -432,30 +469,26 @@ func run(manifestPath, output string) (Summary, error) {
 			if sample.Role != "legible" && document.HeaderStatus != "success" {
 				summary.NegativeControlsRejected++
 			}
-			if len(sample.Expected.Items) > 0 {
-				summary.Items.add(evaluateItems(sample.Expected.Items, document))
-			}
 			if err = writeJSON(dir, "evaluation.json", map[string]bool{"correct_date_and_total": both}); err != nil {
 				return summary, err
 			}
 		}
 	}
+	finalizeSummary(manifest, &summary, api)
+	return summary, nil
+}
+
+func gatePassed(manifest Manifest, summary Summary) bool {
+	// Owner 12085: quality scores and item recall are diagnostic, never gates.
+	return !manifest.Synthetic && summary.Completed == 10 && summary.ValidHeaders > 0 && summary.CallFailures == 0 && summary.ItemContractErrors == 0
+}
+func finalizeSummary(manifest Manifest, summary *Summary, api *API) {
 	summary.CallAttempts = api.calls
 	summary.CallFailures = api.failures
 	summary.RowCallAttempts = api.rowCalls
 	summary.RowCallFailures = api.rowFailures
 	summary.DiagnosticTargetsMet = summary.CorrectDateAndTotal >= 9 && summary.CorrectCurrency == 10
-	// Owner 12085: scores are diagnostic. A usable live header contract, not quality,
-	// is the integration prerequisite. Unverified item candidates remain partial/null.
-	summary.GatePassed = !manifest.Synthetic && summary.Completed == 10 && summary.ValidHeaders > 0 && summary.CallFailures == 0 && summary.ItemContractErrors == 0
-	meta.FinishedAt = time.Now().UTC().Format(time.RFC3339Nano)
-	if err = writeJSON(output, "summary.json", struct {
-		Summary    Summary    `json:"summary"`
-		Experiment Experiment `json:"experiment"`
-	}{summary, meta}); err != nil {
-		return summary, err
-	}
-	return summary, nil
+	summary.GatePassed = gatePassed(manifest, *summary)
 }
 func probeSample(api *API, base, dir string, sample Sample) (Document, error) {
 	images, hashes, err := loadImages(base, sample.Images)
@@ -493,17 +526,20 @@ func probeSample(api *API, base, dir string, sample Sample) (Document, error) {
 	return convert(first, &second)
 }
 
-func experiment(manifest []byte) Experiment {
-	commit, err := exec.Command("git", "rev-parse", "HEAD").Output()
-	if err != nil {
-		commit = []byte("unavailable")
-	}
+func experiment(manifest []byte) (Experiment, error) {
+	provenance, provenanceErr := currentProvenance()
 	renderer, err := exec.Command("pdftoppm", "-v").CombinedOutput()
 	rendererVersion := "unavailable"
 	if err == nil {
 		rendererVersion = strings.SplitN(string(renderer), "\n", 2)[0]
 	}
 	sum := sha256.Sum256(manifest)
-	status, statusErr := exec.Command("git", "status", "--porcelain").Output()
-	return Experiment{StartedAt: time.Now().UTC().Format(time.RFC3339Nano), Commit: strings.TrimSpace(string(commit)), Dirty: statusErr != nil || len(status) > 0, GoVersion: runtime.Version(), Renderer: rendererVersion, TokenKey: tokenKey, AccountKey: accountKey, ManifestSHA256: hex.EncodeToString(sum[:]), InputSchemaSHA256: inputSchemaSHA256, OutputSchemaSHA256: outputSchemaSHA256, Contract: contractVersion, Taxonomy: taxonomyVersion, Model: model}
+	commit := provenance.BinaryRevision
+	if provenance.Mode == "verified_go_run_checkout" {
+		commit = provenance.CheckoutRevision
+	}
+	if commit == "" {
+		commit = "unavailable"
+	}
+	return Experiment{StartedAt: time.Now().UTC().Format(time.RFC3339Nano), Commit: commit, Dirty: provenance.CheckoutDirty || provenance.BinaryModified == "true", GoVersion: runtime.Version(), Renderer: rendererVersion, TokenKey: tokenKey, AccountKey: accountKey, ManifestSHA256: hex.EncodeToString(sum[:]), InputSchemaSHA256: inputSchemaSHA256, OutputSchemaSHA256: outputSchemaSHA256, Contract: contractVersion, Taxonomy: taxonomyVersion, Model: model, Executable: provenance}, provenanceErr
 }

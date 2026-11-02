@@ -48,6 +48,9 @@ func TestOrderedRowsExactMoneyAndFallback(t *testing.T) {
 	if d.HeaderStatus != "success" || d.Merchant != nil || *d.Total != "9007199254740993.01" || len(d.CandidateItems) != 2 || *d.CandidateItems[1].Amount != "2.79" || d.Items[0].Category != "other" || d.Items[0].Quantity != nil || d.Items[1].Amount != nil {
 		t.Fatal("lost header independence, precision, null or row identity")
 	}
+	if d.CandidateItems[0].Category != "other" {
+		t.Fatal("invalid category code did not fall back on candidate")
+	}
 }
 func TestHeaderIndependentOfItemErrors(t *testing.T) {
 	first := firstResult()
@@ -181,6 +184,36 @@ func TestIdenticalSyntheticFixture(t *testing.T) {
 	}
 }
 
+func TestGeneratedSyntheticReferencesCanScorePerfectRows(t *testing.T) {
+	for _, f := range fixtures() {
+		if len(f.Expected.Items) == 0 {
+			continue
+		}
+		t.Run(f.ID, func(t *testing.T) {
+			for _, row := range f.Expected.Items {
+				if row.DiscoveryText == "" {
+					t.Fatal("missing printed source span")
+				}
+				printed := false
+				for _, page := range f.Pages {
+					for _, line := range page {
+						if line == row.DiscoveryText {
+							printed = true
+						}
+					}
+				}
+				if !printed {
+					t.Fatal("span is not a printed line")
+				}
+			}
+			score := evaluateItems(f.Expected.Items, Document{ItemStatus: "partial", CandidateItems: f.Expected.Items})
+			if score.Traceable != len(f.Expected.Items) || score.Correct != len(f.Expected.Items) || score.CategoryCorrect != len(f.Expected.Items) || score.UnsafeCases != 0 {
+				t.Fatalf("perfect synthetic rows cannot score: %+v", score)
+			}
+		})
+	}
+}
+
 func TestCapturedSyntheticResponsesPreserveHeaderAndQuarantineRows(t *testing.T) {
 	var first, second struct {
 		Success bool   `json:"success"`
@@ -203,5 +236,8 @@ func TestCapturedSyntheticResponsesPreserveHeaderAndQuarantineRows(t *testing.T)
 	d, err = convert(first.Result, &second.Result)
 	if err != nil || d.HeaderStatus != "success" || d.ItemStatus != "partial" || *d.CandidateItems[0].Quantity != "1.299023" || d.Items[0].Quantity != nil || d.Items[0].Amount != nil {
 		t.Fatal("uncertain live values promoted to authoritative items")
+	}
+	if d.CandidateItems[0].Category != "groceries" {
+		t.Fatal("live category 1 did not map to groceries")
 	}
 }

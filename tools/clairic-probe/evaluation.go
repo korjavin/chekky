@@ -27,9 +27,6 @@ func (s *ItemScore) add(other ItemScore) {
 	s.NonOther += other.NonOther
 	s.UnsafeCases += other.UnsafeCases
 }
-func (s ItemScore) passes() bool {
-	return s.Cases >= 3 && s.CasesWithCorrectRow == s.Cases && s.UnsafeCases == 0 && s.Traceable == s.Returned && s.NonOther > 0
-}
 func normalized(s string) string { return strings.Join(strings.Fields(s), " ") }
 func optionalMatches(actual, expected *string) bool {
 	return actual == nil || equalDecimal(actual, expected)

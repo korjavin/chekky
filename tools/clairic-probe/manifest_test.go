@@ -63,7 +63,32 @@ func TestGateCannotUseSyntheticOrUnlabeledCorpusAsRealEvidence(t *testing.T) {
 	if validatePlan(Manifest{ExperimentID: "real", Samples: []Sample{{ID: "s1"}}}) == nil {
 		t.Fatal("incomplete unlabeled corpus accepted")
 	}
-	if (ItemScore{Cases: 3, CasesWithCorrectRow: 3, Returned: 2, Traceable: 1, NonOther: 1}).passes() {
-		t.Fatal("unsafe rows accepted")
+}
+
+func TestShippedCompletionFlag(t *testing.T) {
+	for _, test := range []struct {
+		name                                                      string
+		synthetic                                                 bool
+		completed, headers, callFailures, rowFailures, itemErrors int
+		want                                                      bool
+	}{
+		{"usable low quality", false, 10, 1, 0, 0, 0, true},
+		{"synthetic", true, 10, 1, 0, 0, 0, false},
+		{"nine completed", false, 9, 1, 0, 0, 0, false},
+		{"no valid header", false, 10, 0, 0, 0, 0, false},
+		{"failed row call", false, 10, 1, 1, 1, 0, false},
+		{"item contract error", false, 10, 1, 0, 0, 1, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			s := Summary{Completed: test.completed, ValidHeaders: test.headers, ItemContractErrors: test.itemErrors}
+			api := &API{calls: 12, rowCalls: 2, failures: test.callFailures, rowFailures: test.rowFailures}
+			finalizeSummary(Manifest{Synthetic: test.synthetic}, &s, api)
+			if s.GatePassed != test.want {
+				t.Fatalf("gate=%v want %v", s.GatePassed, test.want)
+			}
+			if s.RowCallFailures != test.rowFailures || s.CallFailures != test.callFailures || s.RowCallAttempts != 2 || s.CallAttempts != 12 {
+				t.Fatal("counter transfer lost")
+			}
+		})
 	}
 }

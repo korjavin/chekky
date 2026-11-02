@@ -43,7 +43,7 @@ func fixtures() []fixture {
 		longItems = append(longItems, expectedItem(i, fmt.Sprintf("APFEL %03d", i), str("1"), str("1.00"), str("1.00"), "groceries"))
 	}
 	long = append(long, "GESAMT EUR 70.00", "ENDE DES BELEGS")
-	return []fixture{
+	result := []fixture{
 		{"duplicate-weight-discount", [][]string{{"TESTMARKT SYNTHETIC", "KAUFBELEG 2026-10-20", "WAEHRUNG EUR", "MILCH       1 x 1.29    1.29", "MILCH       1 x 2.79    2.79", "APFEL 0.750 kg x 2.49   1.87", "PFAND                  0.25", "RABATT                -0.50", "GESAMT EUR             5.70"}}, expectedReceipt("TESTMARKT SYNTHETIC", str("2026-10-20"), str("5.70"), str("EUR"), rows)},
 		{"missing-values", [][]string{{"TESTMARKT SYNTHETIC", "KAUFBELEG", "MILCH                 1.29", "BELEG ENDE"}}, expectedReceipt("TESTMARKT SYNTHETIC", nil, nil, nil, []Item{expectedItem(1, "MILCH", nil, nil, str("1.29"), "groceries")})},
 		{"long-receipt", [][]string{long}, expectedReceipt("TESTMARKT SYNTHETIC", str("2026-10-20"), str("70.00"), str("EUR"), longItems)},
@@ -56,6 +56,18 @@ func fixtures() []fixture {
 		{"try-currency", [][]string{{"SYNTHETIC MARKET", "RECEIPT 2026-10-22", "CURRENCY TRY", "SABUN 1 x 25.50 25.50", "TOTAL TRY 25.50"}}, expectedReceipt("SYNTHETIC MARKET", str("2026-10-22"), str("25.50"), str("TRY"), []Item{expectedItem(1, "SABUN", str("1"), str("25.50"), str("25.50"), "personal_care")})},
 		{"identical-rows", [][]string{{"TESTMARKT SYNTHETIC", "KAUFBELEG 2026-10-20", "MILCH 1 x 1.29 1.29", "MILCH 1 x 1.29 1.29", "GESAMT EUR 2.58"}}, expectedReceipt("TESTMARKT SYNTHETIC", str("2026-10-20"), str("2.58"), str("EUR"), []Item{expectedItem(1, "MILCH", str("1"), str("1.29"), str("1.29"), "groceries"), expectedItem(2, "MILCH", str("1"), str("1.29"), str("1.29"), "groceries")})},
 	}
+	for _, f := range result {
+		next := 0
+		for _, page := range f.Pages {
+			for _, line := range page {
+				if next < len(f.Expected.Items) && strings.HasPrefix(line, *f.Expected.Items[next].Name) {
+					f.Expected.Items[next].DiscoveryText = line
+					next++
+				}
+			}
+		}
+	}
+	return result
 }
 
 // Render locally from deterministic, searchable ASCII PDF source. No hosted renderer.
@@ -66,7 +78,7 @@ func generateFixtures(dir string) error {
 	if err := privateDir(dir); err != nil {
 		return err
 	}
-	manifest := Manifest{ExperimentID: "synthetic-v2", Synthetic: true}
+	manifest := Manifest{ExperimentID: "synthetic-v3", Synthetic: true}
 	for _, fixture := range fixtures() {
 		pdf := filepath.Join(dir, fixture.ID+".pdf")
 		if err := os.WriteFile(pdf, makePDF(fixture.Pages), 0600); err != nil {

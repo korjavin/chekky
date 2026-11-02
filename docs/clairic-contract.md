@@ -41,8 +41,36 @@ schemas and version instruction/conversion changes. Every experiment stores
 UTC start/end time, git commit and dirty status, Go/Poppler versions, stash key
 names, manifest/schema/source hashes, reference dates, exact requests, raw
 responses, HTTP status and response usage (including passes/schema tokens).
-Scored private runs require clean committed code. The exact instructions live
+Inference runs require clean, attributable code. The exact instructions live
 in `tools/clairic-probe/contract.go` and the private request files.
+
+The probe reads executable VCS settings with
+[`runtime/debug.ReadBuildInfo`](https://pkg.go.dev/runtime/debug#ReadBuildInfo).
+An embedded `vcs.revision` must equal checkout HEAD and `vcs.modified` must be
+`false`; the checkout must also be clean. Missing, partial, mismatched or dirty
+compiled provenance is rejected before credentials or inference. Running an old
+binary from a newer clean checkout cannot borrow that checkout's attribution.
+
+Go 1.22's VCS discovery checks for a `.git` directory, so it can omit stamps in
+worktrees whose `.git` is a file, even with `-buildvcs=true` (see the
+[Go 1.22.2 implementation](https://github.com/golang/go/blob/go1.22.2/src/cmd/go/internal/vcs/vcs.go)).
+The documented plain `go run .` path therefore has a narrow Linux fallback:
+verify that the actual parent is the installed Go executable, its invocation is
+`go run .` in this same directory, the executable is in Go's temporary build
+layout, its build-info module matches this probe, and no GOFLAGS/workspace
+override is active. That path records `verified_go_run_checkout`, leaves the
+embedded binary revision absent, and attributes the invocation to its clean
+source checkout. It assumes the normal Go toolchain and unchanged sources
+during the invocation; it is not an embedded VCS stamp. Renaming an ordinary
+binary or passing a flag cannot enable the fallback. Other platforms or launch
+forms require complete embedded VCS metadata.
+
+`go run . -check-provenance` checks this path without reading credentials, source
+images or invoking a provider. An unstamped compiled executable fails the same
+check. The earlier v3/v4 measurements below used the documented plain `go run .`
+workflow, but their retained metadata checked only cwd HEAD/status. Those are
+historical checkout-attributed runs, not retroactively verified binary stamps;
+their requests, responses and measured agreements remain retained unchanged.
 
 ## Run and freeze
 
@@ -141,8 +169,9 @@ private `candidate_items` for evaluation; adapter-facing `items` have only the
 ordinal, null name/quantity/prices, and `other`. Never promote those candidates
 to trusted rows based only on confidence. A valid header remains successful.
 Downstream revisions must preserve item quality separately and keep raw evidence
-and source/page/version provenance. More accurate extraction is tuning work;
-another production model requires a new decision.
+and source/page/version provenance. This probe remains Clairic-only. The owner
+subsequently authorized a separate Haiku item/category pass in .12/.6; that
+adapter is outside this proof and does not change these historical measurements.
 
 Category IDs are integer fields with a closed instruction table, then local
 validation: 1 groceries, 2 household, 3 personal_care, 4 health, 5 dining,
@@ -178,10 +207,15 @@ eight synthetic PDF/image cases via `pdftoppm -png -r 100` (observed Poppler
 missing values, 70 rows, two-page invoice, currencies, and extra controls.
 Freeze and run these separately with `synthetic: true`; they can never set the
 real-profile `gate_passed` flag.
+Generated synthetic-v3 references now include the exact printed row spans before
+freeze, including separate identical occurrences. Perfect known-answer rows can
+therefore be traced and scored; this is a local regression, not model accuracy.
 
 Private-run summary reports all ten in the agreement denominator, reference
 coverage/unresolved fields, valid headers, date+total/currency agreement,
-provider/parser failures, row-call outcomes and item-contract errors. Labeled candidate rows use
+provider/parser failures, row-call outcomes and item-contract errors. Failed
+header samples retain their frozen expected row/case denominator with zero
+returned rows; completed cases are counted once. Labeled candidate rows use
 ordered source-span matching, one occurrence at a time, to count row recall,
 traceable/no-crossed attributes and category agreement. Correct row recall is
 `correct_rows / expected_rows`; category agreement is
