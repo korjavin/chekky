@@ -5,3 +5,12 @@
 .beads-credential-key
 .beads/proxieddb/
 *.gate.lock*
+
+# Private runtime content and local build output. Never commit real receipts.
+/data/
+/chekky
+*.sqlite
+*.sqlite-shm
+*.sqlite-wal
+.env
+.env.*
