@@ -1,9 +1,10 @@
 # Clairic typed contract probe
 
 Status, 2026-11-02: authenticated synthetic calls demonstrate the header API.
-PM's ten-camera-image provisional reference labels are frozen; scored inference
-is next. This document does not claim private-corpus agreement or verified
-accuracy yet. Owner revision 12085, reflected in ck-00h.2, supersedes the earlier
+The ten-camera-image run completed: 10/10 provider conversions, six valid
+headers. Agreement with frozen provisional references was 7/10 for total+date
+and 6/10 for currency; this is not verified accuracy. Owner revision 12085,
+reflected in ck-00h.2, supersedes the earlier
 Telegram-photo/10+2 gate. Use the ten supplied camera JPEGs as-is. No extra
 uploads, Telegram export, screenshot/PDF or currency collection is required.
 
@@ -178,7 +179,7 @@ missing values, 70 rows, two-page invoice, currencies, and extra controls.
 Freeze and run these separately with `synthetic: true`; they can never set the
 real-profile `gate_passed` flag.
 
-Private-run summary will report all ten in the agreement denominator, reference
+Private-run summary reports all ten in the agreement denominator, reference
 coverage/unresolved fields, valid headers, date+total/currency agreement,
 provider/parser failures and exact-document matches. Labeled candidate rows use
 ordered source-span matching, one occurrence at a time, to count row recall,
@@ -191,6 +192,35 @@ explicitly. No item coverage or diagnostic accuracy threshold is a completion
 gate under the owner revision. `gate_passed` means all ten provider conversions
 completed and at least one valid header demonstrated the live contract.
 All-null, unavailable or malformed results remain a concrete blocker.
+
+Measured camera experiment at commit `88ca778`, clean working tree:
+
+| Measurement | Result |
+| --- | --- |
+| Authenticated typed conversions / technical failures | 10/10 / 0 |
+| Valid headers | 6/10 |
+| Matching date / total / both | 7/10 / 8/10 / 7/10 |
+| Matching currency | 6/10 |
+| Resolved reference date / total / currency coverage | 10/10 / 9/10 / 9/10 |
+| Unresolved reference flags (including item fields) | 20 |
+| Raw item candidates / reference item rows | 2 / 58 across eight item-labeled documents |
+| Source-span traceability / category agreement | Unmeasured: references have neither source-span nor category labels |
+| Calls / usage passes per call | 12 / 2–3 |
+| Schema tokens per call | 887–1302 |
+
+One total and four currencies were null. Neither numeric diagnostic target was
+met. Row recall is not certified by the unlabelled source spans; the strict
+evaluator records zero proven correct rows, which must not be presented as a
+verified 0% accuracy measurement. No unverified row values enter adapter-facing
+items. Machine reference currencies cover EUR (8), USD (1), GEL (1); TRY is absent.
+Available reference tags include long receipts (2), repeated names (2), deposit
+(1), and multiple tax rates (1); weighted goods and discounts are absent.
+Camera images were used unchanged. Compressed Telegram images, real screenshot,
+real PDF and real unreadable-control quality remain unmeasured, without becoming
+new collection prerequisites. Synthetic coverage is described separately above.
+Header/currency and item-discovery quality are follow-up tuning work, not a
+claim that this extraction is accurate. The live protocol and safe nullable
+conversion are demonstrated under the owner-directed completion criterion.
 
 The freeze command also imports PM's `documents`/`annotation` export directly:
 `expected.doc_date` becomes `date`, `qty` becomes quantity, and `line_total`
