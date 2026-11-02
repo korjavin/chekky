@@ -59,3 +59,16 @@ func TestInvalidConfig(t *testing.T) {
 		})
 	}
 }
+
+func TestTelegramTokenValidationDoesNotEchoInput(t *testing.T) {
+	for _, input := range []string{"", "synthetic-secret", "123:secret/path", "123:secret?query", "123:two:colons", " 123:synthetic", "123:secret\n", ":secret", "123:"} {
+		_, err := TelegramToken(func(string) string { return input })
+		if err == nil || strings.Contains(err.Error(), "secret") || strings.Contains(err.Error(), "synthetic") {
+			t.Fatal("invalid token accepted or exposed")
+		}
+	}
+	const synthetic = "12345:Synthetic-token_123"
+	if token, err := TelegramToken(func(string) string { return synthetic }); err != nil || token != synthetic {
+		t.Fatal("valid token rejected")
+	}
+}

@@ -1,4 +1,4 @@
-// Package telegram reserves the transport boundary; no active bot exists.
+// Package telegram implements allowlisted attachment ingestion only.
 package telegram
 
 // Gate applies before persistence/download/provider work and again before each

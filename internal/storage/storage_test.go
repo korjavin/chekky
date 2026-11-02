@@ -285,8 +285,8 @@ func TestBusyWriterWaitsAndRecovers(t *testing.T) {
 func TestMigrationLedgerRejectsChangedOrNewerSchema(t *testing.T) {
 	for _, query := range []string{
 		`UPDATE schema_migrations SET sha256 = 'tampered' WHERE version = 1`,
-		`INSERT INTO schema_migrations VALUES(2, 'future', 1)`,
-		`UPDATE schema_migrations SET version = 3 WHERE version = 1`,
+		`INSERT INTO schema_migrations VALUES(3, 'future', 1)`,
+		`UPDATE schema_migrations SET version = 4 WHERE version = 1`,
 	} {
 		t.Run(query, func(t *testing.T) {
 			dir := t.TempDir()
