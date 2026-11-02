@@ -54,7 +54,8 @@ An existing blob is reused only after its hash and length verify. Equal bytes ma
 share a blob while each message retains a separate immutable source occurrence.
 Redelivery looks up the source key and verifies the existing original; it cannot
 replace provenance or bytes. Failed captures remain pending/save_failed and can
-be retried. No stored acknowledgment is allowed on capture failure.
+be retried. Retry recovery reads only that source's staging directory; the full
+archive scan runs at startup. No stored acknowledgment is allowed on capture failure.
 
 At startup, `BlobStore.Recover` hash-checks stored originals and all published
 blobs, and finishes complete journals interrupted before or after rename. A

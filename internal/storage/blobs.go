@@ -138,7 +138,7 @@ func (b *BlobStore) Capture(ctx context.Context, source contracts.Source, input 
 		return existing, nil
 	}
 	// Finish any earlier complete capture before reading a repeated delivery.
-	if _, err := b.recover(ctx); err != nil {
+	if _, err := b.recoverSource(ctx, existing); err != nil {
 		return contracts.Source{}, err
 	}
 	existing, err = b.db.Source(ctx, existing.ID)
@@ -171,7 +171,11 @@ func (b *BlobStore) stage(ctx context.Context, source contracts.Source, input io
 	if input == nil {
 		return "", blobReceipt{}, fmt.Errorf("original reader is required")
 	}
-	dir, err := os.MkdirTemp(filepath.Join(b.dir, "originals/staging"), "capture-")
+	sourceDir := b.sourceStageDir(source)
+	if err := privateDir(sourceDir); err != nil {
+		return "", blobReceipt{}, err
+	}
+	dir, err := os.MkdirTemp(sourceDir, "capture-")
 	if err != nil {
 		return "", blobReceipt{}, err
 	}
@@ -211,6 +215,10 @@ func (b *BlobStore) stage(ctx context.Context, source contracts.Source, input io
 		err = syncDir(dir)
 	}
 	return dir, receipt, err
+}
+
+func (b *BlobStore) sourceStageDir(source contracts.Source) string {
+	return filepath.Join(b.dir, "originals/staging", fmt.Sprintf("source-%d-%s", source.ID, provenanceHash(source)))
 }
 
 type contextReader struct {

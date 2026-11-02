@@ -162,11 +162,11 @@ func TestIncompleteAndInvalidStreamsNeverStoredAndBytesRetained(t *testing.T) {
 			if err != nil || actual.Status != "save_failed" || actual.SHA256 != nil {
 				t.Fatalf("false stored metadata: %+v %v", actual, err)
 			}
-			stages, err := os.ReadDir(filepath.Join(dir, "originals/staging"))
+			stages, err := os.ReadDir(b.sourceStageDir(actual))
 			if err != nil || len(stages) != 1 {
 				t.Fatal("incomplete bytes lost")
 			}
-			partial := filepath.Join(dir, "originals/staging", stages[0].Name(), "payload.part")
+			partial := filepath.Join(b.sourceStageDir(actual), stages[0].Name(), "payload.part")
 			before, err := os.ReadFile(partial)
 			if err != nil || len(before) == 0 {
 				t.Fatal("partial missing")
@@ -319,4 +319,46 @@ func TestSourceCommitFailureLeavesRecoverableOriginal(t *testing.T) {
 	if _, err := b.VerifiedSource(ctx, source.Key); err != nil {
 		t.Fatal(err)
 	}
+}
+
+func TestCaptureDoesNotRescanUnrelatedOriginals(t *testing.T) {
+	ctx, dir := context.Background(), t.TempDir()
+	db := openTest(t, dir)
+	b := blobTest(t, dir, db)
+	stored, err := b.Capture(ctx, pendingFixture(1), bytes.NewReader(syntheticOriginal), checkOriginal())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.Recover(ctx); err != nil {
+		t.Fatal(err)
+	}
+	corrupt := bytes.Repeat([]byte("x"), len(syntheticOriginal))
+	if err := os.WriteFile(filepath.Join(dir, *stored.BlobPath), corrupt, 0600); err != nil {
+		t.Fatal(err)
+	}
+	other := []byte("independent synthetic original")
+	if _, err := b.Capture(ctx, pendingFixture(2), bytes.NewReader(other), BlobCheck{Size: int64(len(other))}); err != nil {
+		t.Fatalf("new capture rescanned unrelated corruption: %v", err)
+	}
+	// A retry also recovers only its own complete journal, without a global
+	// startup scan. Leave this occurrence interrupted after publication.
+	retry := pendingFixture(3)
+	retry.ID = recordSource(t, db, retry)
+	stage, receipt, err := b.stage(ctx, retry, bytes.NewReader(other), BlobCheck{Size: int64(len(other))})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := b.publish(stage, receipt); err != nil {
+		t.Fatal(err)
+	}
+	if recovered, err := b.Capture(ctx, retry, nil, BlobCheck{Size: int64(len(other))}); err != nil || recovered.Status != "stored" {
+		t.Fatalf("source retry rescanned unrelated corruption or failed recovery: %v", err)
+	}
+	if _, err := b.VerifiedSource(ctx, stored.Key); err == nil {
+		t.Fatal("corrupt original acknowledged")
+	}
+	if _, err := b.Recover(ctx); err == nil {
+		t.Fatal("startup scan failed to detect corruption")
+	}
+	assertBytes(t, filepath.Join(dir, *stored.BlobPath), corrupt)
 }
