@@ -10,8 +10,9 @@ import (
 	"github.com/korjavin/chekky/internal/contracts"
 )
 
-// RecordSource records metadata only. Capture (.3) must first durably save/fsync
-// the original bytes before passing status=stored. This method does no blob I/O.
+// RecordSource records metadata only and does no blob I/O. Ingestion must use
+// BlobStore.Capture, which creates pending metadata and transitions to stored
+// only after durable publication. Do not insert stored metadata directly here.
 // A duplicate occurrence returns an error rather than overwriting provenance.
 func (s *Store) RecordSource(ctx context.Context, source contracts.Source) (int64, error) {
 	if source.ReceivedAt.IsZero() {
@@ -41,6 +42,65 @@ func (s *Store) Source(ctx context.Context, id int64) (contracts.Source, error) 
 	}
 	source.ReceivedAt = time.UnixMicro(received).UTC()
 	return source, nil
+}
+
+// SourceByKey looks up an occurrence without conflating equal blobs or file IDs.
+func (s *Store) SourceByKey(ctx context.Context, key contracts.SourceKey) (contracts.Source, error) {
+	var id int64
+	if err := s.db.QueryRowContext(ctx, `SELECT id FROM sources WHERE chat_id = ? AND message_id = ? AND attachment_index = ?`, key.ChatID, key.MessageID, key.AttachmentIndex).Scan(&id); err != nil {
+		return contracts.Source{}, err
+	}
+	return s.Source(ctx, id)
+}
+
+// Sources enumerates immutable provenance and capture state for local recovery.
+func (s *Store) Sources(ctx context.Context) ([]contracts.Source, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT id FROM sources ORDER BY id`)
+	if err != nil {
+		return nil, err
+	}
+	var ids []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	err = rows.Err()
+	rows.Close() // release the single connection before reading the records
+	if err != nil {
+		return nil, err
+	}
+	var sources []contracts.Source
+	for _, id := range ids {
+		source, err := s.Source(ctx, id)
+		if err != nil {
+			return nil, err
+		}
+		sources = append(sources, source)
+	}
+	return sources, nil
+}
+
+// Only BlobStore calls this after verifying and syncing the published bytes.
+// The stored-source trigger remains the final guard against replacement.
+func (s *Store) storeSourceBlob(ctx context.Context, id int64, blob blobReceipt) error {
+	res, err := s.db.ExecContext(ctx, `UPDATE sources SET status = 'stored', sha256 = ?, blob_path = ?, byte_size = ? WHERE id = ? AND status IN ('pending', 'save_failed')`, blob.SHA256, blobPath(blob.SHA256), blob.Size, id)
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err == nil && n != 1 {
+		return fmt.Errorf("source is absent or already stored")
+	}
+	return err
+}
+
+func (s *Store) failSourceCapture(ctx context.Context, id int64) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE sources SET status = 'save_failed' WHERE id = ? AND status = 'pending'`, id)
+	return err
 }
 
 // RecordAttempt appends raw execution history. ReferenceDate is computed from
