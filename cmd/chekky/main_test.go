@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -190,4 +191,72 @@ func TestTelegramConflictReturnsOperatorErrorAndReleasesLock(t *testing.T) {
 		t.Fatal("lock not released on exit")
 	}
 	lock.Close()
+}
+
+type shutdownAPI struct {
+	cancel       context.CancelFunc
+	beforeCursor bool
+}
+
+func (a shutdownAPI) Updates(context.Context, int64) ([]telegram.Update, error) {
+	if a.beforeCursor {
+		a.cancel()
+	}
+	size := int64(len("synthetic-original"))
+	return []telegram.Update{{UpdateID: 100, Message: &telegram.Message{
+		MessageID: 1, Date: 1793650000,
+		Chat:  telegram.Chat{ID: -123, Type: "supergroup"},
+		Photo: []telegram.Attachment{{FileID: "synthetic", FileUniqueID: "synthetic", FileSize: &size, Width: 100, Height: 200}},
+	}}}, nil
+}
+
+func (a shutdownAPI) Original(context.Context, string, string, *int64) ([]byte, error) {
+	// Cancellation at the transport/capture handoff makes the real BlobStore
+	// receive a cancelled context. Its error must survive redaction as shutdown.
+	a.cancel()
+	return []byte("synthetic-original"), nil
+}
+
+func TestShutdownDuringCursorOrCaptureExitsCleanly(t *testing.T) {
+	for _, beforeCursor := range []bool{false, true} {
+		t.Run(fmt.Sprint(beforeCursor), func(t *testing.T) {
+			dir := t.TempDir()
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			var out bytes.Buffer
+			err := runWithAPI(ctx, func(k string) string {
+				switch k {
+				case "CHEKKY_ALLOWED_GROUP_IDS":
+					return "-123"
+				case "CHEKKY_DATA_DIR":
+					return dir
+				case "CHEKKY_PROVIDER":
+					return "cloudflare-workers-ai"
+				case "CHEKKY_MODEL":
+					return "@cf/cloudflare/clairic"
+				case "CHEKKY_TELEGRAM_BOT_TOKEN":
+					return "123:synthetic"
+				}
+				return ""
+			}, &out, func(string) telegram.API { return shutdownAPI{cancel: cancel, beforeCursor: beforeCursor} })
+			if err != nil {
+				t.Fatalf("normal shutdown reported as failure: %v", err)
+			}
+			db, err := storage.Open(context.Background(), dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer db.Close()
+			entries, err := db.TelegramInbox(context.Background())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if beforeCursor && len(entries) != 0 {
+				t.Fatal("cancelled transaction persisted inbox")
+			}
+			if !beforeCursor && (len(entries) != 1 || entries[0].Outcome == "captured") {
+				t.Fatal("cancelled capture lost intent or claimed saved")
+			}
+		})
+	}
 }

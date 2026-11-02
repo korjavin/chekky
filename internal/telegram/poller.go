@@ -26,6 +26,15 @@ type Poller struct {
 	wait     func(context.Context, time.Duration) error
 }
 
+// Keep ordinary shutdown recognizable even when it interrupts a local storage
+// operation. Other local failures use fixed text, never private driver details.
+func localError(ctx context.Context, message string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return errors.New(message)
+}
+
 func (p *Poller) pause(ctx context.Context, duration time.Duration) error {
 	if p.wait != nil {
 		return p.wait(ctx, duration)
@@ -44,7 +53,7 @@ func (p *Poller) Run(ctx context.Context) error {
 		}
 		offset, err := p.Ingress.Store.TelegramOffset(ctx)
 		if err != nil {
-			return fmt.Errorf("read Telegram cursor failed")
+			return localError(ctx, "read Telegram cursor failed")
 		}
 		updates, err := p.API.Updates(ctx, offset)
 		if err != nil {
@@ -63,7 +72,7 @@ func (p *Poller) Run(ctx context.Context) error {
 				return ErrProtocol
 			}
 			if err := p.Ingress.Accept(ctx, offset, update); err != nil {
-				return fmt.Errorf("persist Telegram inbox/cursor failed")
+				return localError(ctx, "persist Telegram inbox/cursor failed")
 			}
 			offset = update.UpdateID + 1
 		}
@@ -79,7 +88,7 @@ func (p *Poller) Run(ctx context.Context) error {
 func (p *Poller) CapturePending(ctx context.Context) error {
 	entries, err := p.Ingress.Store.TelegramInbox(ctx)
 	if err != nil {
-		return fmt.Errorf("read Telegram inbox failed")
+		return localError(ctx, "read Telegram inbox failed")
 	}
 	for _, entry := range entries {
 		if entry.Outcome == "captured" || entry.Outcome == "oversize" {
@@ -87,17 +96,17 @@ func (p *Poller) CapturePending(ctx context.Context) error {
 		}
 		source, err := p.Ingress.Store.Source(ctx, entry.SourceID)
 		if err != nil {
-			return fmt.Errorf("read Telegram source failed")
+			return localError(ctx, "read Telegram source failed")
 		}
 		if !allowed(p.Ingress.Gate, source.Key.ChatID, entry.ChatType) {
 			continue
 		}
 		if source.Status == "stored" {
 			if _, err := p.Blobs.VerifiedSource(ctx, source.Key); err != nil {
-				return fmt.Errorf("verify captured original failed")
+				return localError(ctx, "verify captured original failed")
 			}
 			if err := p.Ingress.Store.FinishTelegramCapture(ctx, source.ID, "captured"); err != nil {
-				return fmt.Errorf("persist capture outcome failed")
+				return localError(ctx, "persist capture outcome failed")
 			}
 			continue
 		}
@@ -109,7 +118,7 @@ func (p *Poller) CapturePending(ctx context.Context) error {
 		}
 		for attempt := entry.FetchAttempts; attempt < storage.MaxFetchAttempts; attempt++ {
 			if err := p.Ingress.Store.BeginTelegramFetch(ctx, source.ID); err != nil {
-				return fmt.Errorf("persist fetch attempt failed")
+				return localError(ctx, "persist fetch attempt failed")
 			}
 			data, err := p.API.Original(ctx, source.FileID, source.FileUniqueID, entry.DeclaredSize)
 			if err != nil {
@@ -135,10 +144,10 @@ func (p *Poller) CapturePending(ctx context.Context) error {
 			}
 			if _, err := p.Blobs.Capture(ctx, source, bytes.NewReader(data), storage.BlobCheck{Size: int64(len(data))}); err != nil {
 				// Disk/integrity failures are operator errors. Stop; never claim saved.
-				return fmt.Errorf("capture original failed; not acknowledged as saved")
+				return localError(ctx, "capture original failed; not acknowledged as saved")
 			}
 			if err := p.Ingress.Store.FinishTelegramCapture(ctx, source.ID, "captured"); err != nil {
-				return fmt.Errorf("persist capture outcome failed")
+				return localError(ctx, "persist capture outcome failed")
 			}
 			break
 		}
@@ -148,7 +157,7 @@ func (p *Poller) CapturePending(ctx context.Context) error {
 
 func (p *Poller) finish(ctx context.Context, sourceID int64, outcome string) error {
 	if err := p.Ingress.Store.FinishTelegramCapture(ctx, sourceID, outcome); err != nil {
-		return fmt.Errorf("persist capture outcome failed")
+		return localError(ctx, "persist capture outcome failed")
 	}
 	if p.Operator != nil {
 		// Fixed messages only: no source IDs, content, file names, URLs or errors.
@@ -157,7 +166,7 @@ func (p *Poller) finish(ctx context.Context, sourceID int64, outcome string) err
 			message = "Telegram capture oversize; original not saved; hosted limit is 20 MB."
 		}
 		if _, err := fmt.Fprintln(p.Operator, message); err != nil {
-			return fmt.Errorf("write operator status failed")
+			return localError(ctx, "write operator status failed")
 		}
 	}
 	return nil
