@@ -92,10 +92,16 @@ func (s *Store) RecordAttempt(ctx context.Context, attempt contracts.Attempt) (i
 func (s *Store) Attempt(ctx context.Context, id int64) (contracts.Attempt, error) {
 	var attempt contracts.Attempt
 	var created int64
-	err := s.db.QueryRowContext(ctx, `SELECT id, source_id, model, prompt_version, reference_date, created_at, status, raw_response FROM attempts WHERE id = ?`, id).
-		Scan(&attempt.ID, &attempt.SourceID, &attempt.Model, &attempt.PromptVersion, &attempt.ReferenceDate, &created, &attempt.Status, &attempt.RawResponse)
+	var rawIsNull bool
+	err := s.db.QueryRowContext(ctx, `SELECT id, source_id, model, prompt_version, reference_date, created_at, status, raw_response, raw_response IS NULL FROM attempts WHERE id = ?`, id).
+		Scan(&attempt.ID, &attempt.SourceID, &attempt.Model, &attempt.PromptVersion, &attempt.ReferenceDate, &created, &attempt.Status, &attempt.RawResponse, &rawIsNull)
 	if err != nil {
 		return contracts.Attempt{}, err
+	}
+	// The pinned driver scans both NULL and zero-length BLOBs into nil. Preserve
+	// the distinction between no provider response and a received empty response.
+	if !rawIsNull && attempt.RawResponse == nil {
+		attempt.RawResponse = []byte{}
 	}
 	attempt.CreatedAt = time.UnixMicro(created).UTC()
 	return attempt, nil

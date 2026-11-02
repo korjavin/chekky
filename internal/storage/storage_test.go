@@ -142,6 +142,40 @@ func TestFreshReopenedSourcesAttemptsAndNulls(t *testing.T) {
 	execReject(t, s, `INSERT INTO attempts(source_id, model, prompt_version, reference_date, created_at, status) VALUES(999, 'm', 'v1', '2026-07-02', 1, 'provider_error')`)
 }
 
+func TestProviderResponseAbsentVersusEmpty(t *testing.T) {
+	ctx, dir := context.Background(), t.TempDir()
+	s := openTest(t, dir)
+	sourceID := recordSource(t, s, sourceFixture())
+	responses := [][]byte{nil, {}, {0, 0xff, 1}}
+	ids := make([]int64, len(responses))
+	for i, raw := range responses {
+		a := attemptFixture(sourceID)
+		a.Status, a.RawResponse = "provider_error", raw
+		var err error
+		ids[i], err = s.RecordAttempt(ctx, a)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	for pass := 0; pass < 2; pass++ {
+		for i, id := range ids {
+			actual, err := s.Attempt(ctx, id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(actual.RawResponse, responses[i]) {
+				t.Fatalf("pass %d response %d: got %#v, want %#v", pass, i, actual.RawResponse, responses[i])
+			}
+		}
+		if pass == 0 {
+			if err := s.Close(); err != nil {
+				t.Fatal(err)
+			}
+			s = openTest(t, dir)
+		}
+	}
+}
+
 func TestSourceAndAttemptConstraints(t *testing.T) {
 	s, ctx := openTest(t, t.TempDir()), context.Background()
 	id := recordSource(t, s, sourceFixture())
@@ -152,8 +186,7 @@ func TestSourceAndAttemptConstraints(t *testing.T) {
 	}
 	execReject(t, s, `UPDATE sources SET received_at = 0 WHERE id = ?`, id)
 	execReject(t, s, `UPDATE sources SET sha256 = ? WHERE id = ?`, strings.Repeat("b", 64), id)
-	execReject(t, s, `DELETE FROM sources WHERE id = ?`, id)
-	execReject(t, s, `UPDATE attempts SET raw_response = NULL WHERE id = ?`, attemptID)
+	execReject(t, s, `UPDATE attempts SET prompt_version = 'v9' WHERE id = ?`, attemptID)
 	execReject(t, s, `DELETE FROM attempts WHERE id = ?`, attemptID)
 	execReject(t, s, `INSERT INTO attempts SELECT * FROM attempts WHERE id = ?`, attemptID)
 	execReject(t, s, `INSERT INTO attempts(source_id, model, prompt_version, reference_date, created_at, status, raw_response) VALUES(?, 'm', 'v1', '2026-07-03', 1, 'completed', x'01')`, id)
@@ -172,6 +205,8 @@ func TestSourceAndAttemptConstraints(t *testing.T) {
 	pending.Key.MessageID, pending.Status = 2, "pending"
 	pending.SHA256, pending.BlobPath, pending.ByteSize = nil, nil, nil
 	pendingID := recordSource(t, s, pending)
+	// No attempt references this source: only sources_no_delete prevents removal.
+	execReject(t, s, `DELETE FROM sources WHERE id = ?`, pendingID)
 	execReject(t, s, `UPDATE sources SET received_at = 0 WHERE id = ?`, pendingID)
 	if _, err := s.RecordAttempt(ctx, attemptFixture(pendingID)); err == nil {
 		t.Fatal("unstored input accepted")
