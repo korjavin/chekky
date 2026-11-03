@@ -13,8 +13,9 @@ import (
 )
 
 type Ingress struct {
-	Gate  Gate
-	Store *storage.Store
+	Gate      Gate
+	Store     *storage.Store
+	BotUserID int64
 }
 
 func allowed(gate Gate, chatID int64, chatType string) bool {
@@ -32,7 +33,7 @@ func (i *Ingress) Accept(ctx context.Context, offset int64, update Update) error
 	var metadata *contracts.SourceMetadata
 	var size *int64
 	var chatType string
-	if m != nil && allowed(i.Gate, m.Chat.ID, m.Chat.Type) {
+	if m != nil && !m.Service && (m.SenderChat != nil || m.From == nil || !m.From.IsBot) && allowed(i.Gate, m.Chat.ID, m.Chat.Type) {
 		attachment, kind := selectAttachment(m)
 		if attachment != nil {
 			if m.MessageID <= 0 || m.Date <= 0 || attachment.FileID == "" || attachment.FileUniqueID == "" || attachment.FileSize != nil && *attachment.FileSize < 0 {
@@ -54,9 +55,39 @@ func (i *Ingress) Accept(ctx context.Context, offset int64, update Update) error
 			size, chatType = attachment.FileSize, m.Chat.Type
 			snapshot := contracts.CaptureSourceMetadata(m.From, m.SenderChat, m.ForwardOrigin)
 			metadata = &snapshot
+			if actualHuman(m) {
+				return i.Store.AcceptTelegramWithEligibility(ctx, offset, update.UpdateID+1, source, chatType, size, metadata, storage.SourceEligibility{})
+			}
+		} else if actualHuman(m) {
+			if m.MessageID <= 0 || m.Date <= 0 {
+				return ErrProtocol
+			}
+			human := storage.HumanMessage{ChatID: m.Chat.ID, ChatType: m.Chat.Type, MessageID: m.MessageID, UpdateID: update.UpdateID, AuthorUserID: *m.From.ID, Date: time.Unix(m.Date, 0).UTC(), Text: m.Text}
+			if reply := m.ReplyToMessage; reply != nil {
+				human.Reply = &storage.MessageKey{ChatID: reply.Chat.ID, MessageID: reply.MessageID}
+				if reply.Chat.ID >= 0 || reply.MessageID <= 0 {
+					return ErrProtocol
+				}
+				if i.BotUserID > 0 && reply.Chat.ID == m.Chat.ID && reply.From != nil && reply.From.ID != nil && *reply.From.ID == i.BotUserID && reply.From.IsBot && reply.SenderChat == nil {
+					if err := i.Store.RecoverBotSummaryReference(ctx, *human.Reply, reply.Text); err != nil {
+						return err
+					}
+				} else {
+					// An incoming human message cannot be a confirmed outgoing bot
+					// message. Keep an explicit, deterministically unmapped reply
+					// key so rejected quotes never fall back to the implicit slot.
+					human.Reply = &storage.MessageKey{ChatID: m.Chat.ID, MessageID: m.MessageID}
+				}
+			}
+			_, err := i.Store.AcceptCorrectionMessage(ctx, offset, update.UpdateID+1, human)
+			return err
 		}
 	}
 	return i.Store.AcceptTelegram(ctx, offset, update.UpdateID+1, source, chatType, size, metadata)
+}
+
+func actualHuman(m *Message) bool {
+	return m.From != nil && m.From.ID != nil && *m.From.ID > 0 && !m.From.IsBot && m.SenderChat == nil
 }
 
 func selectAttachment(m *Message) (*Attachment, string) {

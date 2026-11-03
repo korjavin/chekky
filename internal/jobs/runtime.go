@@ -102,19 +102,24 @@ type Sender interface {
 	Send(context.Context, notifications.Action, telegram.Gate) telegram.OutputOutcome
 }
 
+type CorrectionInterpreter interface {
+	InterpretCorrection(context.Context, haiku.CorrectionInput) (haiku.CorrectionResult, error)
+}
+
 // Runtime composes the public child APIs. Gate must be safe for concurrent
 // current authorization checks. One worker per kind isolates network latency.
 // All private source/result/payload data stays out of diagnostics.
 type Runtime struct {
-	Store     *storage.Store
-	Blobs     *storage.BlobStore
-	DataDir   string
-	Gate      telegram.Gate
-	Extractor Extractor
-	Archiver  Archiver
-	Sender    Sender
-	Operator  io.Writer
-	Now       func() time.Time
+	Store       *storage.Store
+	Blobs       *storage.BlobStore
+	DataDir     string
+	Gate        telegram.Gate
+	Extractor   Extractor
+	Interpreter CorrectionInterpreter
+	Archiver    Archiver
+	Sender      Sender
+	Operator    io.Writer
+	Now         func() time.Time
 	// Output planning/delivery is serialized; capture settlement only ensures
 	// failure intents and does not touch this debounce state.
 	albums     map[string]albumObservation
@@ -174,12 +179,22 @@ func (r *Runtime) Run(ctx context.Context, poll func(context.Context) error) err
 		func(ctx context.Context) error {
 			return repeat(ctx, func() error { return r.Deliver(ctx) })
 		},
+		func(ctx context.Context) error {
+			return repeat(ctx, func() error {
+				// One correction loop sends each outcome before interpreting the
+				// next event, retaining deterministic source order on normal runs.
+				if err := r.DeliverCorrections(ctx); err != nil {
+					return err
+				}
+				return r.WorkCorrection(ctx)
+			})
+		},
 	}
 	type loopResult struct {
 		err  error
 		name string
 	}
-	names := []string{"poller", "reconcile", "extraction", "archive", "output"}
+	names := []string{"poller", "reconcile", "extraction", "archive", "output", "correction"}
 	results := make(chan loopResult, len(loops))
 	for i, loop := range loops {
 		go func(f func(context.Context) error, name string) { results <- loopResult{f(ctx), name} }(loop, names[i])

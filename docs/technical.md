@@ -80,8 +80,8 @@ Migration `006_corrections.sql` adds private correction intake, next-message
 slots/dedup journals, bot message references, append-only revisions and one outcome
 per event. It does not backfill historical summaries or change migrations001–005,
 source/metadata/raw results, photo/PDF versions, or existing notification payloads.
-These are storage APIs for the interpreter and Telegram integration children;
-the current Telegram runtime does not call them yet.
+The Telegram runtime uses these APIs for atomic intake, bounded interpretation
+and correction output; immutable extraction/output history keeps its old APIs.
 
 | Consumer operation | Exported contract |
 | --- | --- |
@@ -205,9 +205,9 @@ Existing summary completion requires text with a machine result binding;
 correction output checks its durable outcome's source/type. Success and reference
 commit atomically; failed/ambiguous sends and reactions cannot create mappings.
 Unresolved guidance has no source and cannot map. Missing mapping reads return
-nil; legacy recovery is intentionally absent, so integration must clarify rather
-than guess ownership from usernames, models or nested replies. Never resend a
-historical summary merely to manufacture a mapping.
+nil. The integration's optional exact-payload legacy recovery is described below;
+it never guesses ownership from usernames, models or nested replies. Never resend
+a historical summary merely to manufacture a mapping.
 
 ## Correction interpreter contract (ck-zrg.2)
 
@@ -297,7 +297,90 @@ and [structured-output contract](https://platform.claude.com/docs/en/build-with-
 Scripted semantic fixtures and real .1 effective-snapshot/apply tests establish
 the boundary, clear/default semantics and revision fencing; they do not prove
 live-model language accuracy. .3 owns runtime wiring, deployment and one real
-correction. This adapter performs no migration, DB write or live provider call.
+correction. The adapter itself performs no migration or DB write.
+
+## Telegram correction integration (ck-zrg.3)
+
+`cmd/chekky` obtains the numeric bot ID using authenticated Telegram `getMe`
+after local recovery and before starting the single poller/workers. `Message`
+decodes authored text, `from.is_bot`, service-message presence, and an immediate
+`ReplyMessage` with no recursive reply field. Bot/service updates, private chats
+and unallowed groups advance through the existing ignored-update cursor seam
+without private persistence, provider work or output. `sender_chat` capture
+metadata keeps its original meaning; its compatibility `from` never arms or
+consumes a human correction slot.
+
+Actual-human photo/image-document/PDF capture uses
+`AcceptTelegramWithEligibility`, preserving attachment/metadata/archive behavior.
+Other actual-human messages use `AcceptCorrectionMessage`; text is private durable
+input before inference, while non-text consumes only that author's slot. Reply
+authentication requires the immediate quote's same chat and numeric `getMe`
+identity with `is_bot=true` and no `sender_chat`. A rejected quote uses the
+incoming human message's own unmapped key to retain explicit-reply rejection
+without seeking an implicit target. The official API cannot assign that human
+message the ID of a confirmed outgoing bot message. Wrong, foreign and unknown
+quotes never fall back to a recent source. The inclusive original-source-time
+0–600 second window, one-message consumption, per-author replacement and album
+ambiguity all remain in the storage transaction. Mapped summary/correction/
+clarification replies have no time or submitting-author limit.
+
+`Store.RecoverBotSummaryReference(ctx, MessageKey, exactText)` is the only added
+compatibility seam; ingress calls it only after authenticating an immediate
+same-chat actual-bot quote. It checks immutable `work_notifications` with confirmed
+sent text and a machine-result binding, validates the stored action, and requires
+an exact full payload text match for exactly one distinct same-chat source.
+Multiple matching sources, partial/absent text, failed/ambiguous attempts and
+unknown references receive the standard guidance. It stores only the proven
+numeric reference, never reopens or sends history; target/slot/cursor still
+commit through normal intake. Historical receipts therefore need no resubmission
+when a unique known-sent summary exists. Collisions cannot safely recover and
+need a mapped single-source bot reply. No username, merchant, model, nested
+chain or approximate matching is used.
+
+`Runtime.WorkCorrection` runs as one bounded consumer beside extraction/archive/
+output, with a three-minute lease and 100-second operation deadline. It uses
+`EffectiveReceipt` and the correction message's original Telegram date, always
+checks the interpreter seal including error results, and applies the original
+decision revision and patch together. Pending recognition spends no attempts;
+terminal unavailable baselines and nonretryable provider/contract failures stay
+silent with content-free operator status. Retryable failures use the existing
+three-attempt durable budget/backoff; machine or overlay conflicts reread and
+reinterpret, never refresh a stale patch token. Exhausted conflicts ask one short
+question. `no_correction` stays silent. Clarification replies bind the same source
+and do not create/extend an implicit slot.
+
+`Runtime.DeliverCorrections` consumes durable outcomes in event order and commits
+`MarkCorrectionOutputAttempted` before any sender preflight/network operation.
+Confirmed successful sends save the actual `OutputOutcome.MessageID` atomically
+as `CorrectionSummaryReference`/`ClarificationReference`; ordinary summary
+`RecordOutcome` now also receives `SummaryReference`. Reactions and failed,
+ambiguous or interrupted text cannot manufacture mappings or blind retries.
+Guidance has no source mapping. Revocation is checked at intake, before inference,
+before output and again by the existing Sender's current `getChat`/gate checks.
+
+Confirmation uses `notifications.EffectiveReceiptText(Store.EffectiveReceipt(...),
+eventID)`: current effective headers, items/category, shared currency/spend
+projections, plus bounded acknowledgement of changed/cleared fields and item
+edits even when the short summary omits their values. It never claims exhaustive
+recognition. After a crash with several completed corrections, pending confirmations
+show the latest effective state; their event/revision identities remain distinct.
+Original summary actions/results/payloads, raw machine APIs and `output-pdf-v1`
+identities stay immutable and never include overlays, so edits do not enqueue
+historical resends or re-extraction. Current/future receipt, month and replay
+consumers must use `EffectiveReceipt`; `ReceiptResult`/`ActiveReceiptResult` remain
+machine evidence. Explicit overrides/clears survive later machine activation.
+
+Offline tests exercise real SQLite intake/apply/output and the sealed Haiku
+client with synthetic official Telegram/Anthropic response shapes; they do not
+claim live-model accuracy or deployment acceptance. Same-bead deployment remains
+after parent-reviewed merge: publish the exact full merged source SHA through
+the existing [image workflow](image-publication.md), then the established
+[deployment runbook](deployment.md) for the existing stack, preserving its volume,
+single poller, configuration and data. Migration006 is additive; follow the
+existing coherent SQLite backup/rollback process without downgrading the database.
+Use the immutable verified image digest, then verify one genuine allowed-human
+correction against an existing receipt through this route/interpreter/overlay and
+its actual updated reply. Code merge alone does not establish this acceptance.
 
 Original capture requires a persistent local Linux filesystem supporting atomic
 `RENAME_NOREPLACE` and file/directory fsync; unsupported operations fail closed.

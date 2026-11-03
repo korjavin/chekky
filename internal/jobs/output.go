@@ -507,7 +507,11 @@ func (r *Runtime) Deliver(ctx context.Context) error {
 		// MarkAttempted already suppressed text, even preflight 429/no send.
 		// Keep the returned outcome on shutdown without another network call.
 		cleanup, done := context.WithTimeout(context.WithoutCancel(ctx), cleanupTimeout)
-		err = r.Store.RecordOutcome(cleanup, attempt, deliveryOutcome(outcome, n.Attempts, r.now()), r.now())
+		delivery := deliveryOutcome(outcome, n.Attempts, r.now())
+		if outcome.Status == telegram.OutputSent && outcome.MessageID > 0 && a.Kind == notifications.Reply && n.Intent.ResultAttemptID != nil && n.Intent.CaptureFailure == "" {
+			delivery.SentReference = &storage.SentReference{ChatID: a.ChatID, MessageID: outcome.MessageID, SourceID: s.ID, Kind: storage.SummaryReference}
+		}
+		err = r.Store.RecordOutcome(cleanup, attempt, delivery, r.now())
 		done()
 		if err != nil {
 			return err

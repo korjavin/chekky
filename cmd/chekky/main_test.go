@@ -51,7 +51,7 @@ func runWithAPI(ctx context.Context, getenv func(string) string, out io.Writer, 
 			return services{}, err
 		}
 		extractor, err := haiku.New(haiku.Options{APIKey: "synthetic", Transport: denyTransport{}})
-		return services{newAPI(token), extractor, startupArchive{}, startupSender{}}, err
+		return services{api: newAPI(token), extractor: extractor, archiver: startupArchive{}, sender: startupSender{}, botIdentity: func(context.Context) (int64, error) { return 123, nil }}, err
 	})
 }
 
