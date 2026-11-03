@@ -70,9 +70,15 @@ func New(o Options) (*Client, error) {
 func digest(b []byte) string { h := sha256.Sum256(b); return hex.EncodeToString(h[:]) }
 
 func (c *Client) Extract(ctx context.Context, input Input) (r Result, err error) {
+	return c.extract(ctx, input, prompt, schema(), PromptVersion, SchemaVersion, "item_contract", validateRows)
+}
+
+// extract is the common bounded transport. Operations supply independently
+// versioned contracts; the historical item operation keeps its original bytes.
+func (c *Client) extract(ctx context.Context, input Input, instruction string, contract []byte, promptVersion, schemaVersion, contractCode string, validate func(*Result, string, int) error) (r Result, err error) {
 	r = Result{Status: "error", Quality: "machine_prediction_unverified", Rows: []Row{}, Rejected: []RejectedRow{}, Provenance: Provenance{
-		Provider: "anthropic", RequestedModel: Model, APIVersion: APIVersion, PromptVersion: PromptVersion, SchemaVersion: SchemaVersion, TaxonomyVersion: TaxonomyVersion,
-		PromptSHA256: digest([]byte(prompt)), SchemaSHA256: digest(schema()), SourceSHA256: input.SourceSHA256, ReferenceDate: input.ReferenceDate, PreprocessorVersion: input.PreprocessorVersion, Coverage: input.Coverage, StartedAt: time.Now().UTC(), MaxRows: c.rows, MaxOutputTokens: c.tokens,
+		Provider: "anthropic", RequestedModel: Model, APIVersion: APIVersion, PromptVersion: promptVersion, SchemaVersion: schemaVersion, TaxonomyVersion: TaxonomyVersion,
+		PromptSHA256: digest([]byte(instruction)), SchemaSHA256: digest(contract), SourceSHA256: input.SourceSHA256, ReferenceDate: input.ReferenceDate, PreprocessorVersion: input.PreprocessorVersion, Coverage: input.Coverage, StartedAt: time.Now().UTC(), MaxRows: c.rows, MaxOutputTokens: c.tokens,
 	}}
 	defer func() { r.Provenance.FinishedAt = time.Now().UTC() }()
 	fail := func(code string, retry bool) (Result, error) {
@@ -116,7 +122,7 @@ func (c *Client) Extract(ctx context.Context, input Input) (r Result, err error)
 		content = append(content, map[string]any{"type": "text", "text": fmt.Sprintf("Image %d, page %d, tile %d:", i+1, img.Page, img.Tile)}, map[string]any{"type": "image", "source": map[string]any{"type": "base64", "media_type": img.MediaType, "data": base64.StdEncoding.EncodeToString(img.Bytes)}})
 	}
 	content = append(content, map[string]any{"type": "text", "text": fmt.Sprintf("Read these images in order. Return at most %d rows. reference_date=%s. Input coverage complete=%t.", c.rows, input.ReferenceDate, input.Coverage.Complete)})
-	body, _ := json.Marshal(map[string]any{"model": Model, "max_tokens": c.tokens, "stream": false, "system": prompt, "messages": []any{map[string]any{"role": "user", "content": content}}, "output_config": map[string]any{"format": map[string]any{"type": "json_schema", "schema": json.RawMessage(schema())}}})
+	body, _ := json.Marshal(map[string]any{"model": Model, "max_tokens": c.tokens, "stream": false, "system": instruction, "messages": []any{map[string]any{"role": "user", "content": content}}, "output_config": map[string]any{"format": map[string]any{"type": "json_schema", "schema": json.RawMessage(contract)}}})
 	if len(body) > maxRequestBytes {
 		return fail("input_request_size", false)
 	}
@@ -215,8 +221,8 @@ func (c *Client) Extract(ctx context.Context, input Input) (r Result, err error)
 	if texts != 1 {
 		return fail("response_content", false)
 	}
-	if validateRows(&r, text, c.rows) != nil {
-		return fail("item_contract", false)
+	if validate(&r, text, c.rows) != nil {
+		return fail(contractCode, false)
 	}
 	return r, nil
 }

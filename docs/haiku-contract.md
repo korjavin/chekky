@@ -1,4 +1,11 @@
-# Haiku item contract
+# Versioned Haiku contracts
+
+The current launch operation is **haiku-receipt-v1**, documented below. It reads
+headers and items together without Clairic. The following **haiku-items-v1**
+section and its measurements describe the historical ck-00h.12 item-only
+operation; that entrypoint, schema, synthetic capture and evidence are preserved.
+
+## Historical item-only contract
 
 `internal/extraction/haiku` implements the owner-authorized item/category stage
 for ck-00h.12. Clairic retains merchant/date/total/currency ownership. Haiku reads
@@ -225,3 +232,157 @@ request/message IDs, raw bodies, timestamps, usage and executable build metadata
 Runtime configuration, durable component histories/activation, preprocessing,
 replay and month qualification remain with their owning beads. This bead ships
 only the adapter, bounded measurement runner, synthetic tests and this contract.
+
+## Full receipt operation — haiku-receipt-v1, 2026-11-03
+
+`Client.ExtractReceipt(ctx, Input)` makes ONE bounded Haiku request for nullable
+`merchant`, `date`, exact decimal string `total`, `currency`, and ordered `rows`.
+Prompt and schema versions are both `haiku-receipt-v1`; taxonomy remains
+`categories-v1`. `Client.Extract` retains the historical item-only operation.
+The shared transport retains direct destination/no environment proxies, redirect
+refusal, independent deadline, response/request bounds, refusal/truncation,
+duplicate/case-alias and JSON-depth safety. Neither operation uses Clairic.
+
+Primary contracts rechecked: [Haiku model and image inputs](https://platform.claude.com/docs/en/models/haiku-5-5/overview),
+[Messages API](https://platform.claude.com/docs/en/api/messages), and
+[structured outputs](https://platform.claude.com/docs/en/build-with-claude/structured-outputs).
+The receipt schema uses nine nullable unions, below the documented 16-parameter
+union limit. An `end_turn` response still needs local validation; refusal or
+`max_tokens` is a provider failure even when a JSON prefix looks usable.
+
+Headers are validated independently. Merchant must be nonblank, valid UTF-8,
+at most 512 bytes, without NUL/newlines. Date must be an actual YYYY-MM-DD date.
+Total uses the existing exact decimal grammar (at most 12 integer digits and
+6 fractional digits, optional minus, no exponent/grouping). Currency checks
+three uppercase ASCII letters; this is lexical validation, not certification
+of an ISO assignment or correct reading. Invalid fields become unknown and
+retain field/code/raw quarantine evidence; usable neighboring fields survive.
+Nulls stay unknown. No default EUR, zero, quantity 1, inferred payment state,
+balancing row, inferred amount or arithmetic is introduced. Row validation,
+duplicate occurrences, original ordinals, category fallback/raw category and
+quarantine retain the item-only rules.
+
+The independent meanings are:
+
+| Signal | Meaning |
+| --- | --- |
+| `StructuralValid` | Required receipt shape and bounded rows validated locally; individual rejected values remain quarantined |
+| `ReportedComplete` | Model's own claim only |
+| `Provenance.Coverage` | Caller-supplied input coverage, separate from what the model read |
+| `Quality` | Always `machine_prediction_unverified`; factual/exhaustive completeness is unverified |
+| `Useful()` | At least one accepted merchant/date/total or named row, regardless of missing headers, model flag, coverage or quarantined neighbors |
+
+`Status=useful` accepts header-only and item-only results. `empty` means valid,
+model-reported complete, fully covered input with no useful fields and no
+quarantine; currency alone is not useful. `partial` without useful values
+retains incomplete/quarantined evidence for operator handling, without claiming
+an unreadable photo. `error` covers provider/auth/rate-limit/refusal/truncation
+or contract failures, all operator-only. `unsupported` covers saved input that
+cannot be processed within the current image type/size/dimension limits. PDFs
+remain saved, with recognition unsupported; they never receive photo-resend blame.
+
+### Source and worker integration
+
+`extraction.OriginalReceiptInput(storedSource, originalBytes)` verifies byte size
+and SHA-256 against immutable source metadata, computes the original received
+Berlin `reference_date`, detects MIME, and passes the exact original bytes as
+one image with `original-as-is-v1`. PDFs flow to unsupported processing without
+a provider request. There is no preprocessing, URL download, chunk merging or
+cross-photo operation. The Haiku boundary retains its existing four-image limits
+for future explicitly versioned derivatives; persistence currently accepts only
+`original-as-is-v1` with exactly one evidence image whose actual SHA-256 equals
+the stored source. Undefined preprocessing versions are rejected until a later
+derivative contract is defined. Unsupported originals retain their actual byte
+hash without inference.
+
+The .7 call order is:
+
+1. Load/verify saved source bytes; build `OriginalReceiptInput`.
+2. `Store.BeginReceiptAttempt(ctx, sourceID, attemptKey)` reserves a source-bound
+   pending journal entry before inference. Use the returned original date.
+3. Call `Client.ExtractReceipt` once. Even on its returned error, retain the
+   accompanying typed result and call `FinishReceiptAttempt(ctx, attempt.ID, result)`.
+4. Use the returned `ReceiptRecord.Summary` only after durable completion.
+   `ActiveReceiptResult(ctx, sourceID)` reads last useful; `ReceiptResult(ctx, id)`
+   reads any finished attempt; missing records return `sql.ErrNoRows`.
+
+`ReceiptSummary` contains exact nullable headers, accepted named-row count,
+quarantine counts, usefulness/status/failure, independent completeness/coverage/
+validity, and a tentative category. The latter is the most frequent known item
+category, excluding `other`; ties and no known category give null. Counts mean
+rows read, never total rows on the receipt. Missing currency stays unknown even
+when an amount exists. Provider diagnostics must never become bad-photo replies.
+`partial` without useful data is not a valid empty-photo reply condition.
+
+### Durable storage, migration 003
+
+`003_receipt_results.sql` follows immutable 001/002. The current ledger assigns
+source metadata **004** to .16 and durable work/archive/notification ledger
+**005** to .17; .7 runtime integration owns no migration. No source fields or
+original pending capture journal fingerprints change. Legacy `attempts` remain
+untouched. A conflict between legacy reference dates and original received Berlin
+date blocks a new receipt attempt rather than rewriting historical data.
+
+`receipt_attempts` is an append-only start journal, unique on source/idempotence
+key. A key is 1–128 ASCII letters/digits/`.`/`_`/`:`/`-`. Reusing it returns the
+same start; each genuinely new provider execution needs a new key. Orphan starts
+survive crashes and appear in `PendingReceiptAttempts`; worker scheduling is .7.
+Start reservation is idempotence of persistence, not a provider exactly-once
+guarantee after an ambiguous crash.
+
+`receipt_results` appends one completion per start. It retains original source
+identity/hash/date, raw request and response, hashes (including null vs empty),
+requested/returned model, API/prompt/schema/taxonomy/preprocessor versions and
+prompt/schema hashes, usage, timestamps, accepted/quarantined rows and headers.
+Money columns are nullable TEXT; quantity/row money remain exact nullable
+strings in the versioned JSON. All receipt bodies and result JSON are private.
+`FinishReceiptAttempt` requires an unmodified typed result issued by the adapter;
+its private integrity seal rejects caller-fabricated/edited accepted fields and
+arbitrary JSON at the write boundary. Loaded history is for reading, not a new
+provider completion. Identical repeated completion is idempotent; conflicting
+evidence for an already completed start is rejected. Provider execution must
+start at or after reservation; a pre-existing response cannot complete a new
+start. Unique result hashes and nonempty provider message IDs prevent the same
+response from completing multiple starts or double-counting usage.
+
+One transaction inserts completion and advances `active_receipt_results` only
+for useful output. Activation uses the reserved attempt sequence, not response
+arrival time: an old late completion cannot overwrite newer useful data. Failed,
+empty, unsupported or unusable partial retries retain prior useful result AND
+its original provenance. SQL append-only/source/usefulness/stale-update guards
+back the typed API; no two-provider/component activation system exists.
+
+### Verification and bounded live evidence
+
+Synthetic tests cover single-call headers+items, header-only/item-only/empty,
+nullable amounts/currency, exact decimals/duplicate rows, invalid values and
+quarantine, failures/refusals/truncation, version isolation and typed writes.
+Storage tests use real immutable blob capture, check restart/pending journals,
+source preservation, raw/version/null fidelity, two-connection concurrency,
+stale completion rejection and prior-good preservation. Existing safety tests
+continue to run. The released .12 synthetic API capture is unchanged;
+`receipt-synthetic.json` captures the new live envelope structure, with all
+content/IDs/signatures/usage replaced by invented synthetic values.
+
+The test-only `internal/extraction/haiku/testdata/smoke` harness is deliberately
+outside the runtime/cmd surface. It reuses the established .12 executable gate
+(expected package/name adjusted, same tests): embedded clean VCS match or actual
+Go parent/same package cwd/plain `go run .` with no overlays/workspaces. The gate
+runs BEFORE private input, output creation or stash. It pins the already
+authorized frozen manifest hash, reads only its first original image, makes one
+call without retry, and prints aggregate counts only. Raw/hash/version/build
+evidence is retained in new 0700/0600 paths outside every checkout. No secret is
+written, logged or embedded. This proves the contract, not accuracy or coverage.
+
+The bounded smoke at commit `b44ab1c` used **one** existing original and **one**
+API request: 4 accepted headers and 4 accepted named items, 0 quarantined headers
+or items, structurally valid/useful, model-reported complete=false, input coverage
+complete=true. Usage: 6,067 input and 1,024 output tokens, 0 cache tokens. This
+demonstrates headers+items in one response without a numeric quality gate. No
+accuracy, exhaustive item count or category correctness was measured or claimed.
+Executable attribution passed `verified_go_run_checkout` on the clean committed
+tree using the actual Go parent gate; private evidence retains build metadata,
+executable hash, manifest/source hashes, raw request/response and result hashes.
+
+PDF processing, replay, tuning/quality experiments, worker/jobs/notifications,
+runtime config, deployment and R2 remain outside this change.
