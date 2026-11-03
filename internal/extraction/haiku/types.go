@@ -1,5 +1,6 @@
-// Package haiku extracts machine-predicted rows directly from ordered document
-// images. Results contain private receipt evidence and must never be logged.
+// Package haiku extracts machine-predicted rows directly from ordered receipt
+// images or one whole original PDF document. Results contain private receipt
+// evidence and must never be logged.
 package haiku
 
 import "time"

@@ -4,6 +4,9 @@ The current launch operation is **haiku-receipt-v1**, documented below. It reads
 headers and items together without Clairic. The following **haiku-items-v1**
 section and its measurements describe the historical ck-00h.12 item-only
 operation; that entrypoint, schema, synthetic capture and evidence are preserved.
+The opt-in native PDF adapter/storage contract is documented separately in
+[native-pdf-contract.md](native-pdf-contract.md); PDF runtime integration and
+rollout remain with their successor beads.
 
 ## Historical item-only contract
 
@@ -41,8 +44,8 @@ include 8000px dimensions and 10 MB encoded images on the direct API. Local
 limits are 1–4 JPEG/PNG images, each at most 10,000,000 encoded bytes and 8000px
 per dimension, with a 32,000,000-byte request cap. Images are passed as supplied;
 the provider may resize internally. Production derivative generation belongs
-to preprocessing, not this adapter. There is no local resizing or native PDF
-request here.
+to preprocessing, not this adapter. This historical image operation performs no
+local resizing and sends no native PDF request.
 
 [API errors](https://platform.claude.com/docs/en/api/errors) distinguish
 authentication, permissions, billing, request limits, rate limits and outages.
@@ -237,8 +240,11 @@ only the adapter, bounded measurement runner, synthetic tests and this contract.
 
 `Client.ExtractReceipt(ctx, Input)` makes ONE bounded Haiku request for nullable
 `merchant`, `date`, exact decimal string `total`, `currency`, and ordered `rows`.
-Prompt and schema versions are both `haiku-receipt-v1`; taxonomy remains
-`categories-v1`. `Client.Extract` retains the historical item-only operation.
+In photo mode, prompt and schema versions are both `haiku-receipt-v1`; taxonomy
+remains `categories-v1`. `Client.Extract` retains the historical item-only operation.
+The opt-in PDF branch uses `haiku-pdf-receipt-v1` prompt/schema versions and
+`original-pdf-as-is-v1` input, as described in the
+[native PDF contract](native-pdf-contract.md).
 The shared transport retains direct destination/no environment proxies, redirect
 refusal, independent deadline, response/request bounds, refusal/truncation,
 duplicate/case-alias and JSON-depth safety. Neither operation uses Clairic.
@@ -268,7 +274,8 @@ The independent meanings are:
 | --- | --- |
 | `StructuralValid` | Required receipt shape and bounded rows validated locally; individual rejected values remain quarantined |
 | `ReportedComplete` | Model's own claim only |
-| `Provenance.Coverage` | Caller-supplied input coverage, separate from what the model read |
+| `Provenance.Coverage` | Caller-supplied image coverage, separate from what the model read; zero for PDFs |
+| `Provenance.Document.WholeOriginalIncluded` | For PDFs, all original bytes included in the serialized raw request; no claim of server receipt or page understanding |
 | `Quality` | Always `machine_prediction_unverified`; factual/exhaustive completeness is unverified |
 | `Useful()` | At least one accepted merchant/date/total or named row, regardless of missing headers, model flag, coverage or quarantined neighbors |
 
@@ -278,24 +285,38 @@ quarantine; currency alone is not useful. `partial` without useful values
 retains incomplete/quarantined evidence for operator handling, without claiming
 an unreadable photo. `error` covers provider/auth/rate-limit/refusal/truncation
 or contract failures, all operator-only. `unsupported` covers saved input that
-cannot be processed within the current image type/size/dimension limits. PDFs
-remain saved, with recognition unsupported; they never receive photo-resend blame.
+cannot be processed within the photo image type/size/dimension limits, or a PDF
+that exceeds the local original/request byte bound. Only the latter emits typed
+`PDFRejection` with `PDFRejectRequestSize`, a nonretryable failure and no useful
+fields. Unverified provider PDF errors remain operator-only; see the
+[native PDF rejection policy](native-pdf-contract.md#bounds-and-rejection-policy).
 
 ### Source and worker integration
 
 `extraction.OriginalReceiptInput(storedSource, originalBytes)` verifies byte size
 and SHA-256 against immutable source metadata, computes the original received
 Berlin `reference_date`, detects MIME, and passes the exact original bytes as
-one image with `original-as-is-v1`. PDFs flow to unsupported processing without
-a provider request. There is no preprocessing, URL download, chunk merging or
-cross-photo operation. The Haiku boundary retains its existing four-image limits
-for future explicitly versioned derivatives; persistence currently accepts only
-`original-as-is-v1` with exactly one evidence image whose actual SHA-256 equals
-the stored source. Undefined preprocessing versions are rejected until a later
-derivative contract is defined. Unsupported originals retain their actual byte
-hash without inference.
+one image with `original-as-is-v1`. This unchanged photo constructor routes PDF
+bytes to unsupported processing without a provider request. There is no
+preprocessing, URL download, chunk merging or cross-photo operation. The Haiku
+boundary retains its existing four-image limits for future explicitly versioned
+derivatives. Photo persistence accepts only the matching `haiku-receipt-v1`
+prompt/schema and `original-as-is-v1` input with exactly one evidence image whose
+actual SHA-256 equals the stored source. Unsupported photo-mode originals retain
+their actual byte hash without inference.
 
-The .7 call order is:
+The separate opt-in `extraction.OriginalPDFReceiptInput` verifies the same stored
+original/hash/size/reference date and supplies one whole original PDF through
+`Input.Document`. PDF persistence accepts only the matching
+`haiku-pdf-receipt-v1` prompt/schema and `original-pdf-as-is-v1` input, with
+`Provenance.Document` bound to the stored hash/byte size, zero images and zero
+image coverage. Local byte-bound rejections retain document hash/size with
+`WholeOriginalIncluded=false` and no raw request. Both dispatches require the
+adapter's unchanged write seal, including failures/rejections; undefined or
+mixed contract versions are rejected. See the
+[native PDF contract](native-pdf-contract.md) for the exported successor interface.
+
+The .7 photo call order is (PDF runtime selection belongs to .22):
 
 1. Load/verify saved source bytes; build `OriginalReceiptInput`.
 2. `Store.BeginReceiptAttempt(ctx, sourceID, attemptKey)` reserves a source-bound
@@ -400,5 +421,8 @@ Executable attribution passed `verified_go_run_checkout` on the clean committed
 tree using the actual Go parent gate; private evidence retains build metadata,
 executable hash, manifest/source hashes, raw request/response and result hashes.
 
-PDF processing, replay, tuning/quality experiments, worker/jobs/notifications,
-runtime config, deployment and R2 remain outside this change.
+The photo operation and live evidence above do not establish PDF runtime or live
+item extraction. The opt-in PDF adapter/storage evidence is documented in
+[native-pdf-contract.md](native-pdf-contract.md). PDF runtime/backfill (.22),
+rollout (.24), replay, tuning/quality experiments, worker/jobs/notifications,
+runtime config, deployment and R2 remain with their owning beads.
