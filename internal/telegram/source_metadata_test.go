@@ -6,6 +6,9 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"reflect"
 	"strings"
 	"testing"
@@ -42,6 +45,8 @@ func TestSourceMetadataCaptureUnionAndMessageDate(t *testing.T) {
 		{name: "forward_chat", extra: `"forward_origin":{"type":"chat","date":1700000000,"sender_chat":{"id":-9007199254740993,"type":"channel","title":"Synthetic channel","username":"synthetic_channel"},"author_signature":"Synthetic signature"}`, origin: &contracts.ForwardOrigin{Type: "chat", Date: date, SenderChat: chat, AuthorSignature: metadataPtr("Synthetic signature")}},
 		{name: "forward_channel", extra: `"forward_origin":{"type":"channel","date":1700000000,"chat":{"id":-9007199254740993,"type":"channel","title":"Synthetic channel","username":"synthetic_channel"},"message_id":9007199254740995,"author_signature":""}`, origin: &contracts.ForwardOrigin{Type: "channel", Date: date, Chat: chat, MessageID: metadataPtr(int64(9007199254740995)), AuthorSignature: metadataPtr("")}},
 		{name: "future_origin", extra: `"forward_origin":{"type":"future_variant","date":1700000000,"sender_user":"opaque future value","sender_chat":123,"private_payload":"must never persist"}`, origin: &contracts.ForwardOrigin{Type: "unknown", Date: date}},
+		{name: "future_origin_date_shape", extra: `"forward_origin":{"type":"future_variant","date":{"future":"date"}}`, origin: &contracts.ForwardOrigin{Type: "unknown"}},
+		{name: "known_origin_new_field_shape", extra: `"forward_origin":{"type":"user","date":1700000000,"sender_user":{"id":42,"first_name":"Original"},"chat":"new shape"}`, origin: &contracts.ForwardOrigin{Type: "unknown", Date: date}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx, dir := context.Background(), t.TempDir()
@@ -103,6 +108,69 @@ func TestSourceMetadataCaptureUnionAndMessageDate(t *testing.T) {
 			body, _ = json.Marshal(stored)
 			if strings.Contains(string(body), "Synthetic") || strings.Contains(string(body), "sender_") {
 				t.Fatal("metadata leaked into Source/journal input")
+			}
+		})
+	}
+}
+
+func TestForwardOriginShapeChangesDoNotPoisonUpdatesBatch(t *testing.T) {
+	// Exercise the real HTTP client decoder: a single bad origin used to reject
+	// the entire batch before ingress could discard an unauthorized message.
+	origins := []string{
+		`{"type":"future","date":"new date"}`,
+		`{"type":"future","date":1.5}`,
+		`{"type":"future","date":{"new":"date"}}`,
+		`{"type":"user","date":1700000000,"sender_user":{"id":42},"message_id":{"new":"shape"}}`,
+		`{"type":"channel","date":"new date","chat":{"id":-2,"type":"channel"},"message_id":3}`,
+		`{"type":{"new":"shape"},"date":1}`,
+	}
+	for n, origin := range origins {
+		t.Run(fmt.Sprint(n), func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != "/bot123:synthetic/getUpdates" {
+					t.Error("unexpected request")
+				}
+				fmt.Fprintf(w, `{"ok":true,"result":[{"update_id":100,"message":{"message_id":10,"date":1793650000,"chat":{"id":-999,"type":"supergroup"},"from":{"id":42,"first_name":"Unauthorized"},"forward_origin":%s,%s}},{"update_id":101,"message":{"message_id":11,"date":1793650000,"chat":{"id":-100123,"type":"supergroup"},"forward_origin":%s,%s}}]}`, origin, photoFixture, origin, photoFixture)
+			}))
+			defer server.Close()
+			client := NewClient("123:synthetic")
+			client.baseURL = server.URL
+			ctx := context.Background()
+			updates, err := client.Updates(ctx, 0)
+			if err != nil || len(updates) != 2 {
+				t.Fatal("origin shape poisoned batch", err)
+			}
+			p, db := testPoller(t, t.TempDir())
+			for i, update := range updates {
+				offset := int64(0)
+				if i > 0 {
+					offset = updates[i-1].UpdateID + 1
+				}
+				if err := p.Ingress.Accept(ctx, offset, update); err != nil {
+					t.Fatal(err)
+				}
+			}
+			sources, err := db.Sources(ctx)
+			if err != nil || len(sources) != 1 || sources[0].Key.ChatID != -100123 {
+				t.Fatal("batch failed allowlist/capture")
+			}
+			metadata, err := db.SourceMetadata(ctx, sources[0].ID)
+			if err != nil || metadata.ForwardOrigin == nil || metadata.ForwardOrigin.Type != "unknown" {
+				t.Fatal("bad origin not explicitly unknown", err)
+			}
+			if n == 3 || n == 5 {
+				wantDate := int64(1700000000)
+				if n == 5 {
+					wantDate = 1
+				}
+				if metadata.ForwardOrigin.Date == nil || *metadata.ForwardOrigin.Date != wantDate {
+					t.Fatal("known int64 date lost")
+				}
+			} else if metadata.ForwardOrigin.Date != nil {
+				t.Fatal("future date fabricated")
+			}
+			if offset, _ := db.TelegramOffset(ctx); offset != 102 {
+				t.Fatal("batch did not advance")
 			}
 		})
 	}

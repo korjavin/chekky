@@ -49,23 +49,31 @@ type ForwardOrigin struct {
 // different types. Its opaque payload must not prevent saving the attachment.
 func (f *ForwardOrigin) UnmarshalJSON(data []byte) error {
 	var header struct {
-		Type string `json:"type"`
-		Date *int64 `json:"date"`
+		Type json.RawMessage `json:"type"`
+		Date json.RawMessage `json:"date"`
 	}
+	*f = ForwardOrigin{Type: "unknown"}
 	if err := json.Unmarshal(data, &header); err != nil {
-		return err
+		return nil // metadata shape must not poison an otherwise usable batch
 	}
-	switch header.Type {
+	var date *int64
+	if err := json.Unmarshal(header.Date, &date); err != nil {
+		date = nil // future date representations are explicitly unknown
+	}
+	f.Date = date
+	var kind string
+	if err := json.Unmarshal(header.Type, &kind); err != nil {
+		return nil
+	}
+	switch kind {
 	case "user", "hidden_user", "chat", "channel":
 		type plain ForwardOrigin
 		var decoded plain
 		if err := json.Unmarshal(data, &decoded); err != nil {
-			return err
+			return nil // changed known-variant shape also stays explicitly unknown
 		}
 		origin := ForwardOrigin(decoded)
 		*f = *CaptureSourceMetadata(nil, nil, &origin).ForwardOrigin
-	default:
-		*f = ForwardOrigin{Type: "unknown", Date: header.Date}
 	}
 	return nil
 }
