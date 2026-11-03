@@ -208,6 +208,32 @@ show `EUR (по умолчанию)` for fallback; items/merchant-only replies i
 amount. Previously attempted unknown-currency replies retain their immutable
 ledger suppression even though the new text has a different content identity.
 No historical correction, provider rerun or automatic text resend is performed.
+
+`Headers.Total` and `receipt_results.total` remain exact signed extraction
+evidence. For useful results, shared `spend.Resolve` derives `effective_spend` on
+`ReceiptSummary` at completion and on every read/reopen: `amount` is the exact
+expense magnitude and `sign_normalized` records removal of a leading minus.
+For example, `-33.8500` becomes `33.8500`, and `-0.00` becomes `0.00` with the
+flag true; positive values retain their precision with the flag false. Missing
+or rejected totals stay absent. The accepted decimal grammar and limits stay
+unchanged (no plus sign), and no floating point or item arithmetic is involved.
+Item quantities, prices, line totals and discounts retain their original signs.
+Raw request/response, result JSON/hashes, originals, sender metadata, historical
+attempts and extraction versions remain unchanged; no migration is needed.
+
+The real jobs/snapshot Russian reply path uses this same expense magnitude and
+the existing effective currency/default marker. `.8` month and `.10` replay
+consumers must use the shared `effective_spend` and `effective_currency`
+projections, retaining both normalization and currency provenance alongside
+the signed extracted headers. Neither derived field grants usefulness or a
+successful reaction. This is the current expense-only product interpretation,
+not transaction direction evidence: bank direction, credits and refund accounting
+are unsupported. Future refund support must explicitly classify transactions
+before expense aggregation; it must not assume every magnitude is a purchase.
+Previously attempted signed replies in both pre-EUR and EUR/defaulted formats
+(also extracted currencies and albums) remain suppressed with unchanged attempt
+budgets/evidence. Never-attempted pending replies may send current wording once.
+
 Named-row counts describe accepted rows read, not exhaustive item counts. A valid
 completed empty result asks to resend. Provider/auth/quota/refusal/truncation
 failures stay operator-only and never blame the photo. Saved PDF and unsupported
