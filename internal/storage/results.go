@@ -119,14 +119,27 @@ func (s *Store) FinishReceiptAttempt(ctx context.Context, attemptID int64, resul
 		return ReceiptRecord{}, err
 	}
 	p := result.Provenance
-	if p.SourceSHA256 != a.SourceSHA256 || p.ReferenceDate != a.ReferenceDate || p.SchemaVersion != haiku.ReceiptSchemaVersion || p.PromptVersion != haiku.ReceiptPromptVersion {
+	if p.SourceSHA256 != a.SourceSHA256 || p.ReferenceDate != a.ReferenceDate {
 		return ReceiptRecord{}, errors.New("receipt_attempt_provenance_mismatch")
 	}
 	if p.StartedAt.Before(a.CreatedAt) || p.FinishedAt.Before(p.StartedAt) {
 		return ReceiptRecord{}, errors.New("receipt_result_predates_attempt")
 	}
-	if p.PreprocessorVersion != extraction.OriginalPreprocessorVersion || len(p.Images) != 1 || p.Images[0].SHA256 != a.SourceSHA256 {
-		return ReceiptRecord{}, errors.New("receipt_original_bytes_mismatch")
+	switch {
+	case p.SchemaVersion == haiku.ReceiptSchemaVersion && p.PromptVersion == haiku.ReceiptPromptVersion:
+		if p.Document != nil || result.PDFRejection != nil || p.PreprocessorVersion != extraction.OriginalPreprocessorVersion || len(p.Images) != 1 || p.Images[0].SHA256 != a.SourceSHA256 {
+			return ReceiptRecord{}, errors.New("receipt_original_bytes_mismatch")
+		}
+	case p.SchemaVersion == haiku.PDFReceiptSchemaVersion && p.PromptVersion == haiku.PDFReceiptPromptVersion:
+		source, e := readSource(ctx, tx, a.SourceID)
+		if e != nil {
+			return ReceiptRecord{}, e
+		}
+		if source.Status != "stored" || source.SHA256 == nil || *source.SHA256 != a.SourceSHA256 || source.ByteSize == nil || p.Document == nil || p.Document.SHA256 != a.SourceSHA256 || p.Document.ByteSize != *source.ByteSize || p.PreprocessorVersion != extraction.PDFOriginalInputVersion || len(p.Images) != 0 || p.Coverage != (haiku.Coverage{}) {
+			return ReceiptRecord{}, errors.New("receipt_original_bytes_mismatch")
+		}
+	default:
+		return ReceiptRecord{}, errors.New("receipt_attempt_provenance_mismatch")
 	}
 	b, err := json.Marshal(result)
 	if err != nil {

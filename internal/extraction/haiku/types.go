@@ -1,5 +1,6 @@
-// Package haiku extracts machine-predicted rows directly from ordered document
-// images. Results contain private receipt evidence and must never be logged.
+// Package haiku extracts machine-predicted rows directly from ordered receipt
+// images or one whole original PDF document. Results contain private receipt
+// evidence and must never be logged.
 package haiku
 
 import "time"
@@ -32,11 +33,27 @@ type Coverage struct {
 }
 
 type Input struct {
-	SourceSHA256        string   `json:"source_sha256"`
-	ReferenceDate       string   `json:"reference_date"`
-	PreprocessorVersion string   `json:"preprocessor_version"`
-	Coverage            Coverage `json:"coverage"`
-	Images              []Image  `json:"-"`
+	SourceSHA256        string    `json:"source_sha256"`
+	ReferenceDate       string    `json:"reference_date"`
+	PreprocessorVersion string    `json:"preprocessor_version"`
+	Coverage            Coverage  `json:"coverage"`
+	Images              []Image   `json:"-"`
+	Document            *Document `json:"-"`
+}
+
+// Document is the complete immutable local original, never a URL or file ID.
+// Document and Images are mutually exclusive. Only application/pdf is accepted.
+type Document struct {
+	Bytes     []byte `json:"-"`
+	MediaType string `json:"media_type"`
+}
+
+// DocumentEvidence describes local transmission, not provider acceptance, page
+// coverage, or factual completeness. No PDF pages are represented as images.
+type DocumentEvidence struct {
+	SHA256                string `json:"sha256"`
+	ByteSize              int64  `json:"byte_size"`
+	WholeOriginalIncluded bool   `json:"whole_original_included"`
 }
 
 type Evidence struct {
@@ -74,29 +91,30 @@ type Usage struct {
 }
 
 type Provenance struct {
-	Provider            string     `json:"provider"`
-	RequestedModel      string     `json:"requested_model"`
-	ReturnedModel       string     `json:"returned_model"`
-	APIVersion          string     `json:"api_version"`
-	PromptVersion       string     `json:"prompt_version"`
-	SchemaVersion       string     `json:"schema_version"`
-	TaxonomyVersion     string     `json:"taxonomy_version"`
-	PromptSHA256        string     `json:"prompt_sha256"`
-	SchemaSHA256        string     `json:"schema_sha256"`
-	SourceSHA256        string     `json:"source_sha256"`
-	ReferenceDate       string     `json:"reference_date"`
-	PreprocessorVersion string     `json:"preprocessor_version"`
-	Coverage            Coverage   `json:"coverage"`
-	Images              []Evidence `json:"images"`
-	RequestID           string     `json:"request_id"`
-	MessageID           string     `json:"message_id"`
-	StopReason          string     `json:"stop_reason"`
-	HTTPStatus          int        `json:"http_status"`
-	StartedAt           time.Time  `json:"started_at"`
-	FinishedAt          time.Time  `json:"finished_at"`
-	MaxRows             int        `json:"max_rows"`
-	MaxOutputTokens     int        `json:"max_output_tokens"`
-	ResponseClipped     bool       `json:"response_clipped"`
+	Provider            string            `json:"provider"`
+	RequestedModel      string            `json:"requested_model"`
+	ReturnedModel       string            `json:"returned_model"`
+	APIVersion          string            `json:"api_version"`
+	PromptVersion       string            `json:"prompt_version"`
+	SchemaVersion       string            `json:"schema_version"`
+	TaxonomyVersion     string            `json:"taxonomy_version"`
+	PromptSHA256        string            `json:"prompt_sha256"`
+	SchemaSHA256        string            `json:"schema_sha256"`
+	SourceSHA256        string            `json:"source_sha256"`
+	ReferenceDate       string            `json:"reference_date"`
+	PreprocessorVersion string            `json:"preprocessor_version"`
+	Coverage            Coverage          `json:"coverage"`
+	Images              []Evidence        `json:"images"`
+	RequestID           string            `json:"request_id"`
+	MessageID           string            `json:"message_id"`
+	StopReason          string            `json:"stop_reason"`
+	HTTPStatus          int               `json:"http_status"`
+	StartedAt           time.Time         `json:"started_at"`
+	FinishedAt          time.Time         `json:"finished_at"`
+	MaxRows             int               `json:"max_rows"`
+	MaxOutputTokens     int               `json:"max_output_tokens"`
+	ResponseClipped     bool              `json:"response_clipped"`
+	Document            *DocumentEvidence `json:"document,omitempty"`
 }
 
 // Failure is safe for operator logs: codes are local constants, never provider

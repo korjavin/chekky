@@ -81,6 +81,9 @@ func (c *Client) extract(ctx context.Context, input Input, instruction string, c
 		PromptSHA256: digest([]byte(instruction)), SchemaSHA256: digest(contract), SourceSHA256: input.SourceSHA256, ReferenceDate: input.ReferenceDate, PreprocessorVersion: input.PreprocessorVersion, Coverage: input.Coverage, StartedAt: time.Now().UTC(), MaxRows: c.rows, MaxOutputTokens: c.tokens,
 	}}
 	defer func() { r.Provenance.FinishedAt = time.Now().UTC() }()
+	if input.Document != nil {
+		r.Provenance.Document = &DocumentEvidence{SHA256: digest(input.Document.Bytes), ByteSize: int64(len(input.Document.Bytes))}
+	}
 	fail := func(code string, retry bool) (Result, error) {
 		r.Status = "error"
 		r.Rows = []Row{}
@@ -93,40 +96,57 @@ func (c *Client) extract(ctx context.Context, input Input, instruction string, c
 	if _, e := time.Parse("2006-01-02", input.ReferenceDate); e != nil {
 		return fail("input_reference_date", false)
 	}
-	if len(input.Images) < 1 || len(input.Images) > MaxImages || input.Coverage.ExpectedImages < len(input.Images) || input.Coverage.ExpectedImages > MaxImages || (input.Coverage.Complete && input.Coverage.ExpectedImages != len(input.Images)) {
-		return fail("input_coverage", false)
+	if input.Document != nil && (len(input.Images) != 0 || schemaVersion != PDFReceiptSchemaVersion) || input.Document == nil && schemaVersion == PDFReceiptSchemaVersion {
+		return fail("input_mode", false)
 	}
 	content := []any{}
-	previousPage, previousTile := 0, 0
-	encodedTotal := 0
-	for i, img := range input.Images {
-		if img.Page < 1 || img.Page > 4 || img.Tile < 1 || img.Tile > 4 || img.Page < previousPage || (img.Page == previousPage && img.Tile <= previousTile) {
-			return fail("input_order", false)
+	if input.Document != nil {
+		doc := input.Document
+		if input.PreprocessorVersion != PDFOriginalInputVersion || input.Coverage != (Coverage{}) || doc.MediaType != "application/pdf" || r.Provenance.Document.SHA256 != input.SourceSHA256 || len(doc.Bytes) == 0 {
+			return fail("input_document_provenance", false)
 		}
-		previousPage, previousTile = img.Page, img.Tile
-		if len(img.Bytes) == 0 || base64.StdEncoding.EncodedLen(len(img.Bytes)) > maxImageEncodedBytes {
-			return fail("input_image_size", false)
+		if len(doc.Bytes) > maxPDFOriginalBytes {
+			return fail("input_pdf_size", false)
 		}
-		if img.MediaType != "image/jpeg" && img.MediaType != "image/png" {
-			return fail("input_image_format", false)
+		content = append(content, map[string]any{"type": "document", "source": map[string]any{"type": "base64", "media_type": "application/pdf", "data": base64.StdEncoding.EncodeToString(doc.Bytes)}}, map[string]any{"type": "text", "text": fmt.Sprintf("Read the whole original PDF in order. Return at most %d rows. reference_date=%s. image_index must be null; page association is unknown.", c.rows, input.ReferenceDate)})
+	} else {
+		if len(input.Images) < 1 || len(input.Images) > MaxImages || input.Coverage.ExpectedImages < len(input.Images) || input.Coverage.ExpectedImages > MaxImages || (input.Coverage.Complete && input.Coverage.ExpectedImages != len(input.Images)) {
+			return fail("input_coverage", false)
 		}
-		cfg, format, e := image.DecodeConfig(bytes.NewReader(img.Bytes))
-		if e != nil || "image/"+format != img.MediaType || cfg.Width < 1 || cfg.Height < 1 || cfg.Width > 8000 || cfg.Height > 8000 {
-			return fail("input_image_dimensions", false)
+		previousPage, previousTile := 0, 0
+		encodedTotal := 0
+		for i, img := range input.Images {
+			if img.Page < 1 || img.Page > 4 || img.Tile < 1 || img.Tile > 4 || img.Page < previousPage || (img.Page == previousPage && img.Tile <= previousTile) {
+				return fail("input_order", false)
+			}
+			previousPage, previousTile = img.Page, img.Tile
+			if len(img.Bytes) == 0 || base64.StdEncoding.EncodedLen(len(img.Bytes)) > maxImageEncodedBytes {
+				return fail("input_image_size", false)
+			}
+			if img.MediaType != "image/jpeg" && img.MediaType != "image/png" {
+				return fail("input_image_format", false)
+			}
+			cfg, format, e := image.DecodeConfig(bytes.NewReader(img.Bytes))
+			if e != nil || "image/"+format != img.MediaType || cfg.Width < 1 || cfg.Height < 1 || cfg.Width > 8000 || cfg.Height > 8000 {
+				return fail("input_image_dimensions", false)
+			}
+			encodedTotal += base64.StdEncoding.EncodedLen(len(img.Bytes))
+			if encodedTotal > maxRequestBytes-16384 {
+				return fail("input_request_size", false)
+			}
+			r.Provenance.Images = append(r.Provenance.Images, Evidence{ImageIndex: i + 1, Page: img.Page, Tile: img.Tile, SHA256: digest(img.Bytes)})
+			content = append(content, map[string]any{"type": "text", "text": fmt.Sprintf("Image %d, page %d, tile %d:", i+1, img.Page, img.Tile)}, map[string]any{"type": "image", "source": map[string]any{"type": "base64", "media_type": img.MediaType, "data": base64.StdEncoding.EncodeToString(img.Bytes)}})
 		}
-		encodedTotal += base64.StdEncoding.EncodedLen(len(img.Bytes))
-		if encodedTotal > maxRequestBytes-16384 {
-			return fail("input_request_size", false)
-		}
-		r.Provenance.Images = append(r.Provenance.Images, Evidence{ImageIndex: i + 1, Page: img.Page, Tile: img.Tile, SHA256: digest(img.Bytes)})
-		content = append(content, map[string]any{"type": "text", "text": fmt.Sprintf("Image %d, page %d, tile %d:", i+1, img.Page, img.Tile)}, map[string]any{"type": "image", "source": map[string]any{"type": "base64", "media_type": img.MediaType, "data": base64.StdEncoding.EncodeToString(img.Bytes)}})
+		content = append(content, map[string]any{"type": "text", "text": fmt.Sprintf("Read these images in order. Return at most %d rows. reference_date=%s. Input coverage complete=%t.", c.rows, input.ReferenceDate, input.Coverage.Complete)})
 	}
-	content = append(content, map[string]any{"type": "text", "text": fmt.Sprintf("Read these images in order. Return at most %d rows. reference_date=%s. Input coverage complete=%t.", c.rows, input.ReferenceDate, input.Coverage.Complete)})
 	body, _ := json.Marshal(map[string]any{"model": Model, "max_tokens": c.tokens, "stream": false, "system": instruction, "messages": []any{map[string]any{"role": "user", "content": content}}, "output_config": map[string]any{"format": map[string]any{"type": "json_schema", "schema": json.RawMessage(contract)}}})
 	if len(body) > maxRequestBytes {
 		return fail("input_request_size", false)
 	}
 	r.RawRequest = body
+	if r.Provenance.Document != nil {
+		r.Provenance.Document.WholeOriginalIncluded = true
+	}
 	ctx, cancel := context.WithTimeout(ctx, c.timeout)
 	defer cancel()
 	req, e := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
