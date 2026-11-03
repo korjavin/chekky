@@ -12,6 +12,7 @@ import (
 	"github.com/korjavin/chekky/internal/contracts"
 	"github.com/korjavin/chekky/internal/currency"
 	"github.com/korjavin/chekky/internal/extraction/haiku"
+	"github.com/korjavin/chekky/internal/spend"
 )
 
 func TestOriginalReceiptInput(t *testing.T) {
@@ -95,3 +96,40 @@ func TestTentativeCategoryCountsAndTies(t *testing.T) {
 		t.Fatal("other counted as known category")
 	}
 }
+
+func TestSummaryEffectiveSpendPreservesSignedEvidence(t *testing.T) {
+	for _, tc := range []struct {
+		total *string
+		want  *spend.Effective
+	}{
+		{summaryTotal("-33.8500"), &spend.Effective{Amount: "33.8500", SignNormalized: true}},
+		{summaryTotal("33.8500"), &spend.Effective{Amount: "33.8500"}},
+		{summaryTotal("-0.00"), &spend.Effective{Amount: "0.00", SignNormalized: true}},
+		{summaryTotal("0.0000"), &spend.Effective{Amount: "0.0000"}},
+		{nil, nil}, {summaryTotal("+33.85"), nil}, {summaryTotal("NaN"), nil},
+	} {
+		name := "Discount"
+		r := haiku.ReceiptResult{Result: haiku.Result{Rows: []haiku.Row{{Name: &name, LineTotal: summaryTotal("-1.200")}}}, StructuralValid: true, Headers: haiku.ReceiptHeaders{Total: tc.total}}
+		s := SummarizeReceipt(r)
+		if (s.EffectiveSpend == nil) != (tc.want == nil) || (tc.want != nil && *s.EffectiveSpend != *tc.want) || s.Headers.Total != tc.total || *r.Rows[0].LineTotal != "-1.200" {
+			t.Fatal("projection or signed evidence changed")
+		}
+		// A valid scalar on a failed/unvalidated result grants no projection.
+		r.StructuralValid = false
+		if s = SummarizeReceipt(r); s.Useful || s.EffectiveSpend != nil {
+			t.Fatal("projection invented useful data")
+		}
+	}
+	for _, r := range []haiku.ReceiptResult{
+		{Result: haiku.Result{Status: "empty"}, StructuralValid: true},
+		{Result: haiku.Result{Status: "partial"}, StructuralValid: true},
+		{Result: haiku.Result{Status: "unsupported"}},
+		{Result: haiku.Result{Failure: &haiku.Failure{Code: "provider"}}, StructuralValid: true, Headers: haiku.ReceiptHeaders{Total: summaryTotal("-2.00")}},
+	} {
+		if s := SummarizeReceipt(r); s.Useful || s.EffectiveSpend != nil {
+			t.Fatal("non-useful result acquired spend")
+		}
+	}
+}
+
+func summaryTotal(s string) *string { return &s }
