@@ -1,0 +1,619 @@
+package archive
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"reflect"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/korjavin/chekky/internal/contracts"
+)
+
+const testEndpoint = "https://0123456789abcdef0123456789abcdef.r2.cloudflarestorage.com"
+
+func testConfig() Config {
+	return Config{Endpoint: testEndpoint, Bucket: "synthetic-private", Prefix: "originals/v1", AccessKeyID: "synthetic-access", SecretAccessKey: "synthetic-secret", RequestTimeout: time.Second}
+}
+
+func captured(data []byte) contracts.Source {
+	hash := fmt.Sprintf("%x", sha256.Sum256(data))
+	path, size := "originals/blobs/"+hash, int64(len(data))
+	return contracts.Source{ID: 7, Status: "stored", SHA256: &hash, BlobPath: &path, ByteSize: &size,
+		Key: contracts.SourceKey{ChatID: -123, MessageID: 42}, FileID: "private-provenance-must-stay-local"}
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+// fakeR2 implements the documented atomic create-only PUT contract linked in
+// doc.go, rather than an existence check followed by overwrite. Its GET body is
+// deliberately independent of ETag and spoofed metadata. Real SDK serialization,
+// signing, HTTP status parsing and streamed GET handling run against httptest.
+type fakeR2 struct {
+	mu                   sync.Mutex
+	objects              map[string][]byte
+	requests             []string
+	putStatus, getStatus int
+	losePutReply         bool
+	interruptGet         bool
+	stallGet             bool
+	corruptPut           bool
+}
+
+func (f *fakeR2) serve(t *testing.T, w http.ResponseWriter, r *http.Request) {
+	t.Helper()
+	f.mu.Lock()
+	f.requests = append(f.requests, r.Method+" "+r.URL.Path)
+	f.mu.Unlock()
+	if r.Host != strings.TrimPrefix(testEndpoint, "https://") {
+		t.Errorf("SDK changed host: %s", r.Host)
+	}
+	if !strings.HasPrefix(r.Header.Get("Authorization"), "AWS4-HMAC-SHA256 Credential=synthetic-access/") || !strings.Contains(r.Header.Get("Authorization"), "/auto/s3/aws4_request") {
+		t.Error("expected SDK SigV4 using explicit credentials and region auto")
+	}
+	if strings.Contains(r.URL.String(), "private-provenance") || r.Header.Get("X-Amz-Acl") != "" || r.Header.Get("X-Amz-Meta-Sha256") != "" || r.Header.Get("X-Amz-Security-Token") != "" {
+		t.Error("unexpected provenance, public ACL, invented checksum metadata or session token")
+	}
+	writeError := func(status int) {
+		w.Header().Set("Content-Type", "application/xml")
+		w.WriteHeader(status)
+		fmt.Fprint(w, `<Error><Code>Injected</Code><Message>synthetic-secret https://sensitive.invalid/?X-Amz-Signature=synthetic-signature</Message></Error>`)
+	}
+	switch r.Method {
+	case http.MethodPut:
+		if r.Header.Get("If-None-Match") != "*" {
+			t.Error("PUT must be conditional")
+		}
+		if r.Header.Get("Content-Type") != "application/octet-stream" {
+			t.Error("unexpected content type")
+		}
+		if f.putStatus != 0 {
+			writeError(f.putStatus)
+			return
+		}
+		data, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Errorf("read PUT: %v", err)
+			return
+		}
+		if r.ContentLength != int64(len(data)) {
+			t.Error("PUT must carry exact content length")
+		}
+		f.mu.Lock()
+		_, exists := f.objects[r.URL.Path]
+		if !exists {
+			f.objects[r.URL.Path] = append([]byte(nil), data...)
+			if f.corruptPut {
+				f.objects[r.URL.Path][0] ^= 1
+			}
+		}
+		f.mu.Unlock()
+		if exists {
+			writeError(http.StatusPreconditionFailed)
+			return
+		}
+		if f.losePutReply {
+			<-r.Context().Done()
+			return
+		}
+		w.Header().Set("ETag", `"not-a-sha256"`)
+		w.WriteHeader(http.StatusOK)
+	case http.MethodGet:
+		if f.getStatus != 0 {
+			writeError(f.getStatus)
+			return
+		}
+		f.mu.Lock()
+		data, exists := f.objects[r.URL.Path]
+		data = append([]byte(nil), data...)
+		f.mu.Unlock()
+		if !exists {
+			writeError(http.StatusNotFound)
+			return
+		}
+		w.Header().Set("ETag", `"untrusted-etag"`)
+		w.Header().Set("X-Amz-Meta-Sha256", strings.TrimPrefix(r.URL.Path[strings.LastIndex(r.URL.Path, "/"):], "/"))
+		w.Header().Set("Content-Length", fmt.Sprint(len(data)))
+		w.WriteHeader(http.StatusOK)
+		if f.stallGet {
+			w.Write(data[:len(data)/2])
+			w.(http.Flusher).Flush()
+			<-r.Context().Done()
+			return
+		}
+		if f.interruptGet {
+			w.Write(data[:len(data)/2])
+			return // net/http reports unexpected EOF despite plausible metadata.
+		}
+		w.Write(data)
+	default:
+		t.Errorf("unexpected operation %s", r.Method)
+		w.WriteHeader(405)
+	}
+}
+
+func testR2(t *testing.T, cfg Config, f *fakeR2) *R2 {
+	t.Helper()
+	if f.objects == nil {
+		f.objects = make(map[string][]byte)
+	}
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { f.serve(t, w, r) }))
+	t.Cleanup(srv.Close)
+	target, _ := url.Parse(srv.URL)
+	base := srv.Client().Transport
+	return newR2(cfg, roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		// Only this private test seam routes the fixed, signed R2 request to TLS
+		// httptest; its Host remains the synthetic account. No R2 API is contacted.
+		clone := req.Clone(req.Context())
+		clone.Host = req.URL.Host
+		clone.URL.Scheme, clone.URL.Host = target.Scheme, target.Host
+		return base.RoundTrip(clone)
+	}))
+}
+
+func assertKind(t *testing.T, err error, kind Kind) *Error {
+	t.Helper()
+	var failure *Error
+	if !errors.As(err, &failure) || failure.Kind != kind {
+		t.Fatalf("want %s, got %v", kind, err)
+	}
+	for _, rendered := range []string{fmt.Sprint(err), fmt.Sprintf("%+v", err), fmt.Sprintf("%#v", err)} {
+		for _, secret := range []string{"synthetic-secret", "synthetic-access", "X-Amz", "sensitive.invalid", "synthetic-signature"} {
+			if strings.Contains(rendered, secret) {
+				t.Fatalf("error exposed %s", secret)
+			}
+		}
+	}
+	return failure
+}
+
+func assertUnverified(t *testing.T, receipt Receipt) {
+	t.Helper()
+	if receipt.State != Unverified || !receipt.VerifiedAt.IsZero() {
+		t.Fatalf("invented verified state: %+v", receipt)
+	}
+}
+
+func TestPutVerifyAndDuplicate(t *testing.T) {
+	data := []byte("synthetic immutable receipt bytes\x00\xff")
+	source := captured(data)
+	fake := &fakeR2{}
+	r := testR2(t, testConfig(), fake)
+	for i, outcome := range []PutOutcome{Created, Existing} {
+		receipt, err := r.Archive(context.Background(), source, bytes.NewReader(data))
+		if err != nil {
+			t.Fatal(err)
+		}
+		wantKey := "originals/v1/sha256/" + (*source.SHA256)[:2] + "/" + *source.SHA256
+		if receipt.State != Verified || receipt.PutOutcome != outcome || receipt.VerifiedAt.IsZero() || receipt.Key != wantKey || receipt.Size != int64(len(data)) || receipt.SHA256 != *source.SHA256 || receipt.SourceID != source.ID {
+			t.Fatalf("attempt %d: bad receipt %+v", i, receipt)
+		}
+		if !bytes.Equal(fake.objects["/synthetic-private/"+wantKey], data) {
+			t.Fatal("original bytes changed")
+		}
+	}
+	if len(fake.requests) != 4 || !strings.HasPrefix(fake.requests[0], "PUT ") || !strings.HasPrefix(fake.requests[1], "GET ") || !strings.HasPrefix(fake.requests[2], "PUT ") || !strings.HasPrefix(fake.requests[3], "GET ") {
+		t.Fatalf("unexpected requests %v", fake.requests)
+	}
+}
+
+func TestConcurrentDuplicateIsCreateOnly(t *testing.T) {
+	data := []byte("same synthetic original")
+	r := testR2(t, testConfig(), &fakeR2{})
+	var wg sync.WaitGroup
+	outcomes := make(chan PutOutcome, 2)
+	for i := 0; i < 2; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			receipt, err := r.Archive(context.Background(), captured(data), bytes.NewReader(data))
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			outcomes <- receipt.PutOutcome
+		}()
+	}
+	wg.Wait()
+	close(outcomes)
+	seen := map[PutOutcome]int{}
+	for outcome := range outcomes {
+		seen[outcome]++
+	}
+	if seen[Created] != 1 || seen[Existing] != 1 {
+		t.Fatalf("non-atomic create: %v", seen)
+	}
+}
+
+func TestRemoteConflictNeverOverwrites(t *testing.T) {
+	data := []byte("expected synthetic bytes")
+	source := captured(data)
+	key := "/synthetic-private/originals/v1/sha256/" + (*source.SHA256)[:2] + "/" + *source.SHA256
+	for _, corrupt := range [][]byte{bytes.Repeat([]byte("x"), len(data)), []byte("short"), append(append([]byte{}, data...), 'x')} {
+		t.Run(fmt.Sprint(len(corrupt)), func(t *testing.T) {
+			fake := &fakeR2{objects: map[string][]byte{key: corrupt}}
+			r := testR2(t, testConfig(), fake)
+			receipt, err := r.Archive(context.Background(), source, bytes.NewReader(data))
+			assertKind(t, err, Conflict)
+			assertUnverified(t, receipt)
+			if receipt.PutOutcome != Existing || !bytes.Equal(fake.objects[key], corrupt) {
+				t.Fatal("replaced conflicting object")
+			}
+		})
+	}
+}
+
+func TestUnknownPutOutcomeReconciles(t *testing.T) {
+	cfg := testConfig()
+	cfg.RequestTimeout = 500 * time.Millisecond
+	data := []byte("synthetic committed before timeout")
+	fake := &fakeR2{losePutReply: true}
+	r := testR2(t, cfg, fake)
+	receipt, err := r.Archive(context.Background(), captured(data), bytes.NewReader(data))
+	if err != nil || receipt.State != Verified || receipt.PutOutcome != Unknown || receipt.VerifiedAt.IsZero() {
+		t.Fatalf("failed reconciliation: %+v %v", receipt, err)
+	}
+	if len(fake.requests) != 2 {
+		t.Fatal("unexpected automatic retry")
+	}
+}
+
+func TestUnknownPutAndAbsentObjectRemainsPending(t *testing.T) {
+	fake := &fakeR2{putStatus: 503}
+	r := testR2(t, testConfig(), fake)
+	data := []byte("synthetic unavailable write")
+	receipt, err := r.Archive(context.Background(), captured(data), bytes.NewReader(data))
+	assertKind(t, err, Retryable)
+	assertUnverified(t, receipt)
+	if receipt.PutOutcome != Unknown || len(fake.requests) != 2 {
+		t.Fatal("lost ambiguous attempt state")
+	}
+}
+
+func TestInterruptedVerificationAndRetry(t *testing.T) {
+	data := []byte("synthetic interrupted download")
+	fake := &fakeR2{interruptGet: true}
+	r := testR2(t, testConfig(), fake)
+	receipt, err := r.Archive(context.Background(), captured(data), bytes.NewReader(data))
+	assertKind(t, err, Retryable)
+	assertUnverified(t, receipt)
+	if receipt.PutOutcome != Created {
+		t.Fatal("PUT state lost")
+	}
+	fake.interruptGet = false
+	receipt, err = r.Archive(context.Background(), captured(data), bytes.NewReader(data))
+	if err != nil || receipt.State != Verified || receipt.PutOutcome != Existing {
+		t.Fatalf("retry failed: %+v %v", receipt, err)
+	}
+}
+
+func TestHTTPClassificationAndRedaction(t *testing.T) {
+	for _, stage := range []string{"put", "verify"} {
+		for _, status := range []int{301, 400, 401, 403, 404, 408, 409, 412, 429, 500, 503} {
+			t.Run(fmt.Sprintf("%s/%d", stage, status), func(t *testing.T) {
+				fake := &fakeR2{}
+				if stage == "put" {
+					fake.putStatus = status
+				} else {
+					fake.getStatus = status
+				}
+				r := testR2(t, testConfig(), fake)
+				data := []byte("synthetic status testing")
+				receipt, err := r.Archive(context.Background(), captured(data), bytes.NewReader(data))
+				kind := Configuration
+				if status == 401 || status == 403 {
+					kind = Authentication
+				}
+				if status == 404 || status == 408 || status == 409 || status == 412 || status == 429 || status >= 500 {
+					kind = Retryable
+				}
+				failure := assertKind(t, err, kind)
+				assertUnverified(t, receipt)
+				// Retryable/conditional PUT failures attempt reconciliation; the
+				// empty fake then reports 404. Other errors retain their status.
+				wantStatus := status
+				wantCalls := 2
+				if stage == "put" {
+					if kind == Retryable {
+						wantStatus = 404
+					} else {
+						wantCalls = 1
+					}
+				}
+				if failure.HTTPStatus != wantStatus || len(fake.requests) != wantCalls {
+					t.Fatalf("status/call bound: %+v %v", failure, fake.requests)
+				}
+			})
+		}
+	}
+}
+
+func TestSourceValidationAndPreflightHash(t *testing.T) {
+	data := []byte("synthetic original")
+	good := captured(data)
+	for _, mutate := range []func(*contracts.Source){
+		func(s *contracts.Source) { s.ID = 0 }, func(s *contracts.Source) { s.Status = "pending" },
+		func(s *contracts.Source) { s.SHA256 = nil }, func(s *contracts.Source) { v := strings.ToUpper(*s.SHA256); s.SHA256 = &v },
+		func(s *contracts.Source) { s.ByteSize = nil }, func(s *contracts.Source) { v := MaxOriginalSize + 1; s.ByteSize = &v },
+		func(s *contracts.Source) { s.BlobPath = nil }, func(s *contracts.Source) { v := "derivative"; s.BlobPath = &v },
+	} {
+		s := good
+		mutate(&s)
+		r := testR2(t, testConfig(), &fakeR2{})
+		receipt, err := r.Archive(context.Background(), s, bytes.NewReader(data))
+		assertKind(t, err, InvalidSource)
+		assertUnverified(t, receipt)
+	}
+	for _, input := range []io.ReaderAt{nil, bytes.NewReader([]byte("wrong")), bytes.NewReader(append(data, 'x')), bytes.NewReader(bytes.Repeat([]byte("x"), len(data)))} {
+		fake := &fakeR2{}
+		r := testR2(t, testConfig(), fake)
+		receipt, err := r.Archive(context.Background(), good, input)
+		assertKind(t, err, InvalidSource)
+		assertUnverified(t, receipt)
+		if len(fake.requests) != 0 {
+			t.Fatal("uploaded unverified local input")
+		}
+	}
+}
+
+func TestContextCanceledBeforeWork(t *testing.T) {
+	fake := &fakeR2{}
+	r := testR2(t, testConfig(), fake)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	data := []byte("synthetic canceled input")
+	receipt, err := r.Archive(ctx, captured(data), bytes.NewReader(data))
+	assertKind(t, err, Canceled)
+	assertUnverified(t, receipt)
+	if !errors.Is(err, context.Canceled) || len(fake.requests) != 0 {
+		t.Fatal("cancellation ignored")
+	}
+}
+
+func TestVerificationDeadlineBoundsBodyRead(t *testing.T) {
+	cfg := testConfig()
+	cfg.RequestTimeout = 200 * time.Millisecond
+	fake := &fakeR2{stallGet: true}
+	r := testR2(t, cfg, fake)
+	data := []byte("synthetic stalled verification")
+	start := time.Now()
+	receipt, err := r.Archive(context.Background(), captured(data), bytes.NewReader(data))
+	assertKind(t, err, Canceled)
+	assertUnverified(t, receipt)
+	if !errors.Is(err, context.DeadlineExceeded) || receipt.PutOutcome != Created || time.Since(start) > 2*time.Second || len(fake.requests) != 2 {
+		t.Fatalf("verification deadline lost: %+v %v", receipt, err)
+	}
+}
+
+func TestCallerDeadlinePreservesUnknownPut(t *testing.T) {
+	fake := &fakeR2{losePutReply: true}
+	r := testR2(t, testConfig(), fake)
+	data := []byte("synthetic caller deadline")
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+	receipt, err := r.Archive(ctx, captured(data), bytes.NewReader(data))
+	assertKind(t, err, Retryable)
+	assertUnverified(t, receipt)
+	if !errors.Is(err, context.DeadlineExceeded) || receipt.PutOutcome != Unknown {
+		t.Fatalf("deadline/ambiguous state lost: %+v %v", receipt, err)
+	}
+	if len(fake.requests) != 1 {
+		t.Fatal("issued request after caller deadline")
+	}
+}
+
+func TestCorruptObjectAfterSuccessfulPutIsUnverified(t *testing.T) {
+	fake := &fakeR2{corruptPut: true}
+	r := testR2(t, testConfig(), fake)
+	data := []byte("synthetic corrupt remote storage")
+	receipt, err := r.Archive(context.Background(), captured(data), bytes.NewReader(data))
+	assertKind(t, err, Conflict)
+	assertUnverified(t, receipt)
+	if receipt.PutOutcome != Created {
+		t.Fatal("successful PUT outcome lost")
+	}
+}
+
+type countingBody struct {
+	reader  io.Reader
+	read    int
+	closed  bool
+	onClose func() error
+}
+
+func (b *countingBody) Read(p []byte) (int, error) {
+	n, err := b.reader.Read(p)
+	b.read += n
+	return n, err
+}
+func (b *countingBody) Close() error {
+	b.closed = true
+	if b.onClose != nil {
+		return b.onClose()
+	}
+	return nil
+}
+
+func TestVerificationStreamsBoundedBytesAndCloses(t *testing.T) {
+	data := []byte("synthetic body bound")
+	body := &countingBody{reader: io.LimitReader(zeroReader{}, 1<<30)}
+	putBody := &countingBody{reader: strings.NewReader("")}
+	calls := 0
+	r := newR2(testConfig(), roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		calls++
+		if req.Method == "PUT" {
+			return &http.Response{StatusCode: 200, Header: http.Header{}, Body: putBody}, nil
+		}
+		return &http.Response{StatusCode: 200, Header: http.Header{}, Body: body, ContentLength: -1}, nil
+	}))
+	receipt, err := r.Archive(context.Background(), captured(data), bytes.NewReader(data))
+	assertKind(t, err, Conflict)
+	assertUnverified(t, receipt)
+	if body.read != len(data)+1 || !body.closed || !putBody.closed || calls != 2 {
+		t.Fatalf("unbounded/unclosed GET: %+v", body)
+	}
+}
+
+func TestNoVerificationOnCloseFailureOrCancellation(t *testing.T) {
+	for _, cancelOnClose := range []bool{false, true} {
+		t.Run(fmt.Sprint(cancelOnClose), func(t *testing.T) {
+			data := []byte("synthetic full body followed by close failure")
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			body := &countingBody{reader: bytes.NewReader(data), onClose: func() error {
+				if cancelOnClose {
+					cancel()
+					return nil
+				}
+				return errors.New("synthetic-secret https://sensitive.invalid/?X-Amz-Signature=synthetic-signature")
+			}}
+			r := newR2(testConfig(), roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				if req.Method == "PUT" {
+					return &http.Response{StatusCode: 200, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(""))}, nil
+				}
+				return &http.Response{StatusCode: 200, Header: http.Header{}, Body: body, ContentLength: int64(len(data))}, nil
+			}))
+			receipt, err := r.Archive(ctx, captured(data), bytes.NewReader(data))
+			kind := Retryable
+			if cancelOnClose {
+				kind = Canceled
+			}
+			assertKind(t, err, kind)
+			assertUnverified(t, receipt)
+			if !body.closed {
+				t.Fatal("body not closed")
+			}
+		})
+	}
+}
+
+type zeroReader struct{}
+
+func (zeroReader) Read(p []byte) (int, error) { clear(p); return len(p), nil }
+
+func TestSDKErrorBodyIsBoundedAndClosed(t *testing.T) {
+	body := &countingBody{reader: io.LimitReader(zeroReader{}, 1<<30)}
+	r := newR2(testConfig(), roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: 403, Header: http.Header{}, Body: body}, nil
+	}))
+	data := []byte("synthetic oversized error")
+	receipt, err := r.Archive(context.Background(), captured(data), bytes.NewReader(data))
+	assertKind(t, err, Authentication)
+	assertUnverified(t, receipt)
+	if body.read > 64*1024 || !body.closed {
+		t.Fatalf("unbounded/unclosed error: %+v", body)
+	}
+}
+
+func TestRawTransportErrorsAreDiscarded(t *testing.T) {
+	r := newR2(testConfig(), roundTripFunc(func(*http.Request) (*http.Response, error) {
+		return nil, errors.New("synthetic-secret synthetic-access https://sensitive.invalid/?X-Amz-Signature=synthetic-signature")
+	}))
+	data := []byte("synthetic transport error")
+	receipt, err := r.Archive(context.Background(), captured(data), bytes.NewReader(data))
+	assertKind(t, err, Retryable)
+	assertUnverified(t, receipt)
+	if errors.Unwrap(err) != nil {
+		t.Fatal("raw transport error exposed by unwrap")
+	}
+}
+
+func TestConfigValidationAndRedaction(t *testing.T) {
+	for _, endpoint := range []string{"http://" + strings.TrimPrefix(testEndpoint, "https://"), testEndpoint + "/", testEndpoint + "?X-Amz-Signature=synthetic-secret", testEndpoint + "#fragment", testEndpoint + ":443", "https://synthetic-access:synthetic-secret@" + strings.TrimPrefix(testEndpoint, "https://"), "https://evil.invalid", "https://0123456789abcdef0123456789abcdef.r2.cloudflarestorage.com.evil.invalid"} {
+		cfg := testConfig()
+		cfg.Endpoint = endpoint
+		_, err := NewR2(cfg)
+		assertKind(t, err, Configuration)
+	}
+	for _, mutate := range []func(*Config){func(c *Config) { c.Bucket = "../evil" }, func(c *Config) { c.Prefix = "../evil" }, func(c *Config) { c.Prefix = "a//b" }, func(c *Config) { c.Prefix = strings.Repeat("a", 129) }, func(c *Config) { c.AccessKeyID = "" }, func(c *Config) { c.SecretAccessKey = "" }, func(c *Config) { c.RequestTimeout = -1 }, func(c *Config) { c.RequestTimeout = time.Minute + 1 }} {
+		cfg := testConfig()
+		mutate(&cfg)
+		_, err := NewR2(cfg)
+		assertKind(t, err, Configuration)
+	}
+	for _, rendered := range []string{fmt.Sprint(testConfig()), fmt.Sprintf("%+v", testConfig()), fmt.Sprintf("%#v", testConfig())} {
+		if strings.Contains(rendered, "synthetic-") || strings.Contains(rendered, "https://") {
+			t.Fatal("config formatting leaked supplied values")
+		}
+	}
+}
+
+func TestProductionTransportIgnoresEnvironmentAndRefusesRedirects(t *testing.T) {
+	t.Setenv("HTTPS_PROXY", "http://sensitive.invalid:8080")
+	t.Setenv("AWS_ENDPOINT_URL_S3", "https://sensitive.invalid")
+	t.Setenv("AWS_ACCESS_KEY_ID", "environment-access")
+	t.Setenv("AWS_SECRET_ACCESS_KEY", "environment-secret")
+	cfg := testConfig()
+	cfg.RequestTimeout = 0
+	r, err := NewR2(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	options := r.client.Options()
+	client := options.HTTPClient.(*http.Client)
+	fixed := client.Transport.(fixedEndpoint)
+	transport := fixed.base.(*http.Transport)
+	if transport.Proxy != nil || transport.TLSClientConfig.InsecureSkipVerify || options.Retryer.MaxAttempts() != 1 || *options.BaseEndpoint != testEndpoint || !options.UsePathStyle || client.Timeout != 30*time.Second {
+		t.Fatal("unsafe production transport defaults")
+	}
+	credentials, err := options.Credentials.Retrieve(context.Background())
+	if err != nil || credentials.AccessKeyID != cfg.AccessKeyID || credentials.SecretAccessKey != cfg.SecretAccessKey {
+		t.Fatal("credentials discovered outside supplied memory")
+	}
+	var leaked atomic.Int64
+	target := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { leaked.Add(1) }))
+	defer target.Close()
+	r = newR2(testConfig(), roundTripFunc(func(*http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: 307, Header: http.Header{"Location": []string{target.URL + "/?X-Amz-Signature=synthetic-secret"}}, Body: io.NopCloser(strings.NewReader(""))}, nil
+	}))
+	data := []byte("synthetic redirect")
+	receipt, err := r.Archive(context.Background(), captured(data), bytes.NewReader(data))
+	assertKind(t, err, Configuration)
+	assertUnverified(t, receipt)
+	if leaked.Load() != 0 {
+		t.Fatal("signed request followed a redirect")
+	}
+}
+
+func TestFinalEndpointGuard(t *testing.T) {
+	var called bool
+	guard := fixedEndpoint{testEndpoint, roundTripFunc(func(*http.Request) (*http.Response, error) { called = true; return nil, nil })}
+	for _, endpoint := range []string{"http://" + strings.TrimPrefix(testEndpoint, "https://"), "https://evil.invalid"} {
+		req, _ := http.NewRequest("PUT", endpoint, nil)
+		_, err := guard.RoundTrip(req)
+		assertKind(t, err, Configuration)
+	}
+	req, _ := http.NewRequest("PUT", testEndpoint, nil)
+	req.Host = "evil.invalid"
+	_, err := guard.RoundTrip(req)
+	assertKind(t, err, Configuration)
+	if called {
+		t.Fatal("request escaped fixed endpoint")
+	}
+}
+
+func TestArchiveDoesNotChangeSourceProvenance(t *testing.T) {
+	data := []byte("synthetic untouched provenance")
+	source := captured(data)
+	before := source
+	r := testR2(t, testConfig(), &fakeR2{})
+	_, err := r.Archive(context.Background(), source, bytes.NewReader(data))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(before, source) {
+		t.Fatal("rewrote immutable capture provenance")
+	}
+}
