@@ -9,18 +9,19 @@ belong in private operator configuration, not this repository.
 
 ## Runtime alignment gate
 
-The packaging base is `c172de6`: `cmd/chekky` runs allowlisted ingestion, validates
-local originals, locks the data directory and handles SIGTERM. It still requires
-the old Clairic provider/model selectors. **Do not start this base with the launch
-Compose template.** ck-00h.7 must accept the agreed Haiku-only interface below,
-remove required Clairic/CF-AI runtime config, wire extraction and independent R2
-archive retries, and implement the brief tentative Russian receipt reply. No PDF
-renderer or replay command is a launch prerequisite. The Clairic probe stays in
-the source tree; it and its separate dependencies are excluded from the image.
+Publish and deploy a reviewed merged runtime that includes ck-00h.7, rather than
+the historical packaging-only base. `cmd/chekky` accepts the Haiku-only interface
+below, validates credentials before local I/O, recovers immutable originals and
+composes extraction, independent verified R2 archival and brief tentative Russian
+receipt replies. Clairic/CF-AI runtime configuration is not required. No PDF
+renderer or replay command is a launch prerequisite. The historical Clairic probe
+and its separate dependencies remain excluded from the image. Runtime integration
+tests do not establish actual deployment, external-host storage or live R2 health;
+ck-00h.15 must prove those rollout gates.
 
 The launch architecture contract confirms this interface. These are
-references, never values. Existing Telegram names are reused. Runtime validation
-and use of Anthropic/R2 settings remain pending until .7 lands.
+references, never values. Existing Telegram names are reused. The merged launch
+runtime must validate and use the Anthropic and R2 settings shown here.
 
 | Variable | Contract |
 | --- | --- |
@@ -97,16 +98,17 @@ docker run --rm --platform linux/amd64 --mount "type=bind,source=$PWD,target=/sr
 docker run --rm --platform linux/amd64 --mount "type=bind,source=$PWD,target=/src,readonly" --workdir /src --env CGO_ENABLED=0 --env GOOS=linux --env GOARCH=amd64 --env GOTOOLCHAIN=local "$CHEKKY_BUILD_IMAGE" go vet -mod=readonly -trimpath -buildvcs=false '-ldflags=-s -w -buildid=' ./...
 ```
 
-Local packaging verification at the base above passed: Docker amd64 build,
+Historical packaging verification at base `c172de6` passed: Docker amd64 build,
 image/export inspection (CA bundle, Berlin zoneinfo, numeric UID and no shell or
 build tools), Compose rendering with synthetic values, and rejection of missing
 image/path variables. A local Compose create with an absent bind directory failed
 without creating the directory; its test resources were removed individually.
 Network-disabled container smoke runs exited during config validation before any
-polling. The launch Haiku selector was rejected as expected by the current base.
+polling. That historical base rejected the launch Haiku selector; it is not a
+launch-runtime proof or a substitute for publishing the merged runtime.
 Go build/tests/vet and shell syntax checks passed. These checks do not establish
 live startup, container SIGTERM completion, external-host storage, R2 or restore
-health; those checks require .7 and the rollout gates below.
+health; those checks require the merged launch runtime and rollout gates below.
 
 ## External storage gate (before any stack creation)
 
@@ -165,7 +167,7 @@ that could echo secrets. Confirm Standalone engine and parser support for
 `create_host_path: false`, `scale: 1`, security options and the stop timeout.
 Use `docker compose --env-file /dev/null -f deploy/compose.yaml config --quiet`
 for validation in a controlled shell; plain `config` prints expanded secrets.
-Do not start until .7 config alignment, external disk checks, private R2 setup,
+Do not start until the reviewed merged runtime, external disk checks, private R2 setup,
 image publication/pull and the owner's correct target selection all pass.
 
 ## Rollout verification (ck-00h.15, not performed here)

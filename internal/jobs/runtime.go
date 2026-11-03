@@ -131,22 +131,53 @@ func (r *Runtime) Run(ctx context.Context, poll func(context.Context) error) err
 			return repeat(ctx, func() error { return r.Deliver(ctx) })
 		},
 	}
-	results := make(chan error, len(loops))
-	for _, loop := range loops {
-		go func(f func(context.Context) error) { results <- f(ctx) }(loop)
+	type loopResult struct {
+		err  error
+		name string
+	}
+	names := []string{"poller", "reconcile", "extraction", "archive", "output"}
+	results := make(chan loopResult, len(loops))
+	for i, loop := range loops {
+		go func(f func(context.Context) error, name string) { results <- loopResult{f(ctx), name} }(loop, names[i])
 	}
 	first := <-results
 	cancel()
 	for range loops[1:] {
 		<-results
 	}
-	if errors.Is(first, telegram.ErrConflict) || errors.Is(first, telegram.ErrAuth) {
-		return first
-	}
-	if first == nil || errors.Is(first, context.Canceled) || errors.Is(first, context.DeadlineExceeded) {
+	if first.err == nil || errors.Is(first.err, context.Canceled) || errors.Is(first.err, context.DeadlineExceeded) {
 		return ctx.Err()
 	}
-	return ErrRuntime
+	return safeLoopFailure(first.name, first.err)
+}
+
+// Preserve only canonical, content-free causes, never the original wrapper:
+// even an error wrapping a safe sentinel can contain credentials or receipt data.
+func safeLoopFailure(loop string, err error) error {
+	for _, safe := range []error{
+		telegram.ErrConflict, telegram.ErrAuth, telegram.ErrProtocol,
+		storage.ErrTelegramIntentConflict, storage.ErrLedger, storage.ErrWorkInvalid,
+		storage.ErrWorkNotFound, storage.ErrWorkEvidence, storage.ErrWorkNonTerminal,
+		storage.ErrNotificationConflict,
+	} {
+		if errors.Is(err, safe) {
+			return fmt.Errorf("%w: loop=%s cause=%w", ErrRuntime, loop, safe)
+		}
+	}
+	// Poller's local errors are fixed strings but lack typed sentinels. Copy
+	// only an exact member of its safe vocabulary, without retaining its chain.
+	for _, message := range []string{
+		"read Telegram cursor failed", "persist Telegram inbox/cursor failed",
+		"read Telegram inbox failed", "read Telegram source failed",
+		"verify captured original failed", "persist capture outcome failed",
+		"persist fetch attempt failed", "capture original failed; not acknowledged as saved",
+		"write operator status failed",
+	} {
+		if err.Error() == message {
+			return fmt.Errorf("%w: loop=%s cause=%s", ErrRuntime, loop, message)
+		}
+	}
+	return fmt.Errorf("%w: loop=%s cause=unclassified_failure", ErrRuntime, loop)
 }
 func repeat(ctx context.Context, step func() error) error {
 	for {

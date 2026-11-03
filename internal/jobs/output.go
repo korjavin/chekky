@@ -351,7 +351,9 @@ func (r *Runtime) Deliver(ctx context.Context) error {
 				}
 				if dep.State != storage.DeliverySent {
 					ready = false
-					if recheck < time.Second {
+					if permanentlyRejectedClear(dep) {
+						recheck = 24 * time.Hour
+					} else if recheck < time.Second {
 						recheck = time.Second
 					}
 				}
@@ -384,6 +386,19 @@ func (r *Runtime) Deliver(ctx context.Context) error {
 		}
 	}
 	return nil
+}
+
+// Only the actual rejected-delivery outcome plus its exhausted retry horizon
+// proves a permanent clear block. Transient failures with many attempts do not.
+func permanentlyRejectedClear(n storage.Notification) bool {
+	if n.Intent.Kind != storage.ReactionNotification || n.State != storage.DeliveryFailed || n.Reason != storage.DeliveryReasonRejected || n.Attempts < maxAttempts || n.AttemptedAt == nil {
+		return false
+	}
+	var payload intentPayload
+	if json.Unmarshal(n.Intent.Payload, &payload) != nil || !payload.Action.Valid() || stable(payload) != n.Intent.StableKey || payload.Action.Kind != notifications.Reaction || payload.Action.Emoji != "" {
+		return false
+	}
+	return !n.NextAt.Before(n.AttemptedAt.AddDate(100, 0, 0))
 }
 
 func (r *Runtime) deferCandidate(ctx context.Context, n storage.Notification, delay time.Duration) error {

@@ -98,7 +98,11 @@ Retry accepts future NextAt and ReasonTimeout/Unavailable/RateLimited/
 ProviderFailure/VerificationFailed. Park also accepts ReasonAuth/Config/
 ScopeRevoked. Auth/config cannot be scheduled as retry. RecoverJob is explicit
 operator-controlled parked → retry, retaining archive key and attempts, with
-ReasonOperatorRecovery. Reclaim uses ReasonLeaseExpired. Codes are closed local
+ReasonOperatorRecovery. Reclaim normally uses ReasonLeaseExpired. An explicit
+extraction recovery retains ReasonOperatorRecovery across an expired orphan claim
+until that exact claim has a persisted receipt result; a fresh result consumes
+the override and normal result/retry/park policy governs, without resetting attempts.
+Codes are closed local
 constants; arbitrary strings are rejected. Runtime enforces its retry budget and
 maps adapter failures to these codes, with no raw error text.
 To enumerate pending/retry/parked failures and their recovery IDs, call existing

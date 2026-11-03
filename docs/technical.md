@@ -236,6 +236,14 @@ normally. It uses `Store.RecoverJob`, obtains the same exclusive lock, reschedul
 one parked job and exits without polling or network calls. Repair authorization,
 credentials/configuration or evidence first. This does not reset capture fetch
 budgets or reopen attempted text.
+If an extraction recovery claim is interrupted before a fresh result is recorded,
+lease reclamation preserves the explicit recovery reason so repaired credentials
+can be used without another manual command. A persisted result for that claim
+consumes this override; its normal retry/park policy and attempt budget apply.
+
+Fatal diagnostics include a fixed loop name and preserve canonical safe
+poller/storage causes (including protocol, intent conflict and ledger failure).
+Unknown raw errors and wrappers are redacted rather than printed.
 
 Output persists immutable serialized actions before dispatch, then commits
 `MarkAttempted` before any `getChat` or send request. TEXT is suppressed once
@@ -262,6 +270,10 @@ Revoked scope rechecks after 30 seconds; obsolete canonical intents after 24 hou
 album quiet time rechecks near its deadline and blocked clears after one second.
 Obsolete immutable intents remain stored and can cause one scheduler write per
 row per 24 hours; launch adds no terminal state or history pruning.
+An aggregate whose clear has an actual rejected outcome, at least five attempts
+and the exhausted 100-year retry horizon remains blocked. Its clear is never
+invented as sent, and its aggregate rechecks at the same 24-hour bound rather
+than writing every second. High-attempt transient failures retain short checks.
 These scheduler decisions create no delivery attempt or synthetic outcome.
 Each pass handles at most 100 due candidates and moves skipped rows beyond its
 current time, letting subsequent passes drain a finite backlog beyond 1,000.

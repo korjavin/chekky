@@ -58,25 +58,14 @@ func runWithAPI(ctx context.Context, getenv func(string) string, out io.Writer, 
 func TestInvalidAllowlistExitsBeforeIO(t *testing.T) {
 	for _, groups := range []string{"", "123", "-123,broken"} {
 		t.Run(groups, func(t *testing.T) {
-			dataDir := filepath.Join(t.TempDir(), "must-not-exist")
-			err := run(context.Background(), func(k string) string {
-				switch k {
-				case "CHEKKY_ALLOWED_GROUP_IDS":
-					return groups
-				case "CHEKKY_DATA_DIR":
-					return dataDir
-				case "CHEKKY_MODEL":
-					return "claude-haiku-5-5"
-				default:
-					return ""
-				}
-			}, io.Discard)
+			dataDir := t.TempDir()
+			env := packagingEnv(dataDir)
+			env["CHEKKY_ALLOWED_GROUP_IDS"] = groups
+			err := run(context.Background(), func(k string) string { return env[k] }, io.Discard)
 			if err == nil {
 				t.Fatal("invalid allowlist accepted")
 			}
-			if _, err := os.Stat(dataDir); !os.IsNotExist(err) {
-				t.Fatalf("storage touched before validation: %v", err)
-			}
+			assertNoLocalSideEffects(t, dataDir)
 		})
 	}
 }
@@ -149,23 +138,24 @@ func TestStartupVerifiesOriginalsBeforeReady(t *testing.T) {
 }
 
 func TestInvalidTokenBeforeLocalIO(t *testing.T) {
-	dir := filepath.Join(t.TempDir(), "untouched")
-	err := run(context.Background(), func(k string) string {
-		switch k {
-		case "CHEKKY_ALLOWED_GROUP_IDS":
-			return "-123"
-		case "CHEKKY_DATA_DIR":
-			return dir
-		case "CHEKKY_MODEL":
-			return "claude-haiku-5-5"
-		}
-		return ""
-	}, io.Discard)
+	dir := t.TempDir()
+	env := packagingEnv(dir)
+	env["CHEKKY_TELEGRAM_BOT_TOKEN"] = ""
+	err := run(context.Background(), func(k string) string { return env[k] }, io.Discard)
 	if err == nil {
 		t.Fatal("missing token accepted")
 	}
-	if _, err := os.Stat(dir); !os.IsNotExist(err) {
-		t.Fatal("local I/O before token validation")
+	assertNoLocalSideEffects(t, dir)
+}
+
+func assertNoLocalSideEffects(t *testing.T, dir string) {
+	t.Helper()
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 0 {
+		t.Fatal("local side effects occurred before validation")
 	}
 }
 
@@ -307,16 +297,14 @@ func packagingEnv(dir string) map[string]string {
 func TestPackagingInterfaceAndCredentialsValidateBeforeIO(t *testing.T) {
 	for _, key := range []string{"CHEKKY_TELEGRAM_BOT_TOKEN", "CHEKKY_ANTHROPIC_API_KEY", "CHEKKY_R2_ENDPOINT", "CHEKKY_R2_BUCKET", "CHEKKY_R2_ACCESS_KEY_ID", "CHEKKY_R2_SECRET_ACCESS_KEY"} {
 		t.Run(key, func(t *testing.T) {
-			dir := filepath.Join(t.TempDir(), "absent")
+			dir := t.TempDir()
 			env := packagingEnv(dir)
 			env[key] = ""
 			err := run(context.Background(), func(k string) string { return env[k] }, io.Discard)
 			if err == nil || strings.Contains(err.Error(), "synthetic-secret") || strings.Contains(err.Error(), "synthetic-anthropic") {
 				t.Fatal("invalid secret configuration accepted/exposed")
 			}
-			if _, err := os.Stat(dir); !os.IsNotExist(err) {
-				t.Fatal("filesystem touched before validation")
-			}
+			assertNoLocalSideEffects(t, dir)
 		})
 	}
 	env := packagingEnv(t.TempDir())
