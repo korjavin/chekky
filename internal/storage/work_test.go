@@ -13,6 +13,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/korjavin/chekky/internal/contracts"
 )
 
 var workNow = time.Date(2026, 11, 3, 2, 0, 0, 0, time.UTC)
@@ -475,4 +477,55 @@ func TestWorkEnsureAtomicRollbackAndConcurrentReconcile(t *testing.T) {
 	execReject(t, first, `INSERT OR REPLACE INTO work_jobs(source_id,source_sha256,kind,version) SELECT source_id,source_sha256,kind,version FROM work_jobs LIMIT 1`)
 	execReject(t, first, `UPDATE work_jobs SET source_sha256=? WHERE source_id=?`, strings.Repeat("f", 64), id)
 	execReject(t, first, `DELETE FROM work_jobs WHERE source_id=?`, id)
+}
+
+func TestWorkKnownAlbumExactChatOrderAndPendingMembers(t *testing.T) {
+	ctx := context.Background()
+	s := openTest(t, t.TempDir())
+	makeSource := func(chat, message int64, attachment int, pending bool, album string) int64 {
+		source := sourceFixture()
+		source.Key.ChatID = chat
+		source.Key.MessageID = message
+		source.Key.AttachmentIndex = attachment
+		source.MediaGroupID = &album
+		if pending {
+			source.Status = "pending"
+			source.SHA256 = nil
+			source.BlobPath = nil
+			source.ByteSize = nil
+		}
+		return recordSource(t, s, source)
+	}
+	// Insert backwards by message AND attachment, sharing album ID across chats.
+	last := makeSource(-100123, 30, 0, false, "same-album")
+	foreign := makeSource(-999, 1, 0, false, "same-album")
+	second := makeSource(-100123, 10, 1, true, "same-album")
+	first := makeSource(-100123, 10, 0, false, "same-album")
+	makeSource(-100123, 5, 0, false, "different-album")
+	album, e := s.KnownAlbum(ctx, -100123, "same-album")
+	if e != nil {
+		t.Fatal(e)
+	}
+	if album.ChatID != -100123 || album.MediaGroupID != "same-album" || len(album.Members) != 3 {
+		t.Fatal("album scope", album)
+	}
+	var ids []int64
+	var keys []contracts.SourceKey
+	for _, member := range album.Members {
+		ids = append(ids, member.Source.ID)
+		keys = append(keys, member.Source.Key)
+	}
+	if !reflect.DeepEqual(ids, []int64{first, second, last}) {
+		t.Fatal("exact member IDs/order", ids)
+	}
+	if !reflect.DeepEqual(keys, []contracts.SourceKey{{ChatID: -100123, MessageID: 10, AttachmentIndex: 0}, {ChatID: -100123, MessageID: 10, AttachmentIndex: 1}, {ChatID: -100123, MessageID: 30, AttachmentIndex: 0}}) {
+		t.Fatal("attachment identity/order", keys)
+	}
+	if album.Members[1].Source.Status != "pending" || album.Members[1].Source.SHA256 != nil {
+		t.Fatal("pending member lost/fabricated")
+	}
+	other, e := s.KnownAlbum(ctx, -999, "same-album")
+	if e != nil || len(other.Members) != 1 || other.Members[0].Source.ID != foreign {
+		t.Fatal("other chat scope", other, e)
+	}
 }

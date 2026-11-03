@@ -5,6 +5,8 @@ or notifications. Runtime maps both adapters' DTOs, formats payloads, rechecks t
 current allowlist before every provider/archive/output call, and owns scheduling,
 bounded backoff, retry budgets, two-second album debounce and late-member ordering.
 No network operation belongs inside a storage transaction.
+Storage/.17 is the sole schema/lease/job/notification ledger owner. .7 owns
+runtime scheduling only and creates no migration006 or duplicate work schema.
 
 All methods below have receiver `*Store`. `ctx` is `context.Context`; all time
 arguments are `time.Time` from the caller's current UTC clock. Times persist at
@@ -71,8 +73,14 @@ partial return `ErrWorkNonTerminal`: runtime must retry or park, never blame the
 photo for a provider failure. Existing .6 exact money/provenance remains intact.
 No new attempt/result is created by this ledger.
 
-Archive sequence: derive deterministic private key using the archive adapter;
-PrepareArchive persists it BEFORE upload and refuses a different key on retries.
+Archive integration bridge: the current .14 adapter has NO exported pre-upload
+key method. .7 is authorized and required to add a thin exported prefix-aware
+R2 key helper (for example `(*R2).Key(source)`), factoring Archive's EXISTING key
+formula through that helper without changing .14 key format or behavior. The
+integrator must not copy the private formula into runtime or persist the key
+only after upload. Call the new adapter helper, then PrepareArchive with that
+key BEFORE calling Archive. PrepareArchive refuses a different key on retries.
+This is a required .7 API bridge, not adapter implementation owned by .17.
 After the adapter verifies remote content, map its explicit successful verification
 to `VerifiedArchive{Verified bool, SourceID int64, SHA256 string, Size int64,
 Key string, VerifiedAt time.Time}`. CompleteArchive requires Verified=true,
@@ -173,9 +181,22 @@ RecordOutcome accepts DeliverySent + DeliveryReasonSent, DeliveryAmbiguous +
 DeliveryReasonTimeout/Unknown, or DeliveryFailed + DeliveryReasonUnavailable/
 RateLimited/Denied/Rejected. Failed/ambiguous require future NextAt even for text
 (which remains suppressed). Only the current attempted token can record an outcome.
-Map send timeouts to ambiguous. Sent is terminal. All errors from these new APIs
-are content-free sentinels: ErrWorkInvalid, ErrStaleClaim, ErrWorkEvidence,
-ErrWorkNonTerminal, ErrLedger, ErrNotificationConflict, ErrNotificationSuppressed.
+Map send timeouts to ambiguous. Sent is terminal. Error semantics are stable:
+ErrWorkInvalid means invalid input, an absent/unstored source requested for work,
+or recovering an existing job that is not parked. ErrWorkEvidence means missing
+required evidence or an actual source/hash/key/result/target mismatch, never a
+driver failure. Job, Notification, SourceWork and RecoverJob return
+ErrWorkNotFound for an unknown ID (JobReceiptResult inherits it for unknown jobs,
+but returns nil,nil for an existing extraction job with no result). Claim/token
+mutations retain ErrStaleClaim for absent, expired, superseded or completed claims;
+MarkAttempted retains ErrNotificationSuppressed for an ineligible send attempt.
+ErrWorkNonTerminal and ErrNotificationConflict keep the meanings above.
+Other database/driver failures return only ErrLedger. All ledger APIs preserve
+context.Canceled / context.DeadlineExceeded (including driver interrupts when the
+context has ended), so .7 stops shutdown work rather than parking it as bad
+evidence/configuration. Cancellation is not an instruction to reset retry state.
+Errors expose no raw SQL, driver messages or private values; use errors.Is with
+these sentinels and the standard context errors.
 Never log returned private source/intent/payload/key data.
 
 `SourceWorkSnapshot` fields: `Source contracts.Source`, `Jobs []Job`,

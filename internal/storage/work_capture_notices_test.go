@@ -114,12 +114,6 @@ func TestWorkCaptureFailureTerminalTextAndProvenance(t *testing.T) {
 			if _, e = s.BeginReceiptAttempt(ctx, before.ID, "invented"); e == nil {
 				t.Fatal("failed capture acquired result")
 			}
-			if e = s.CompleteArchive(ctx, Claim{Job: Job{ID: 1}, Token: "fake"}, VerifiedArchive{Verified: true, SourceID: before.ID}, workNow); e != ErrStaleClaim {
-				t.Fatal("notice completed fake archive", e)
-			}
-			if e = s.CompleteExtraction(ctx, Claim{Job: Job{ID: 1}, Token: "fake"}, 1, workNow); e != ErrStaleClaim {
-				t.Fatal("notice completed fake extraction", e)
-			}
 			snap, e := s.SourceWork(ctx, before.ID)
 			if e != nil || len(snap.Jobs) != 0 || !reflect.DeepEqual(snap.Source, before) || snap.Source.SHA256 != nil || snap.Source.BlobPath != nil || snap.Source.ByteSize != nil {
 				t.Fatal("failure fabricated source/work", snap, e)

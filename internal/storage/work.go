@@ -47,6 +47,7 @@ const (
 
 var (
 	ErrWorkInvalid            = errors.New("work_invalid")
+	ErrWorkNotFound           = errors.New("work_not_found")
 	ErrStaleClaim             = errors.New("work_stale_claim")
 	ErrWorkEvidence           = errors.New("work_evidence_mismatch")
 	ErrWorkNonTerminal        = errors.New("work_result_requires_retry_or_park")
@@ -133,14 +134,14 @@ func (s *Store) JobReceiptResult(ctx context.Context, jobID int64) (*ReceiptReco
 		return nil, nil
 	}
 	if e != nil {
-		return nil, ErrLedger
+		return nil, safeLedger(ctx, e)
 	}
 	if !jobAttemptKey(j.ID, key) {
 		return nil, ErrWorkEvidence
 	}
 	r, e := s.ReceiptResult(ctx, id)
 	if e != nil {
-		return nil, ErrLedger
+		return nil, safeLedger(ctx, e)
 	}
 	return &r, nil
 }
@@ -153,19 +154,38 @@ func workToken() (string, error) {
 	return hex.EncodeToString(b[:]), nil
 }
 func validWorkTime(t time.Time) bool { return !t.IsZero() && t.UnixMicro() > 0 }
-func safeLedger(err error) error {
-	if err != nil {
-		return ErrLedger
+func safeLedger(ctx context.Context, err error) error {
+	if err == nil {
+		return nil
 	}
-	return nil
+	// Drivers can report an interrupt rather than wrapping the context error.
+	if e := ctx.Err(); e != nil {
+		return e
+	}
+	if errors.Is(err, context.Canceled) {
+		return context.Canceled
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return context.DeadlineExceeded
+	}
+	if err == ErrStaleClaim {
+		return ErrStaleClaim
+	}
+	return ErrLedger
+}
+func lookupError(ctx context.Context, err, missing error) error {
+	if errors.Is(err, sql.ErrNoRows) {
+		return missing
+	}
+	return safeLedger(ctx, err)
 }
 func changed(res sql.Result, err error) error {
 	if err != nil {
-		return ErrLedger
+		return err // caller sanitizes this at the context-aware API boundary
 	}
 	n, e := res.RowsAffected()
 	if e != nil {
-		return ErrLedger
+		return e
 	}
 	if n != 1 {
 		return ErrStaleClaim
@@ -176,7 +196,7 @@ func changed(res sql.Result, err error) error {
 func ensureWork(ctx context.Context, tx *sql.Tx, sourceID int64, version string) error {
 	var hash string
 	if e := tx.QueryRowContext(ctx, `SELECT sha256 FROM sources WHERE id=? AND status='stored'`, sourceID).Scan(&hash); e != nil {
-		return ErrWorkInvalid
+		return lookupError(ctx, e, ErrWorkInvalid)
 	}
 	for _, k := range []JobKind{ExtractionJob, ArchiveJob} {
 		v := version
@@ -184,7 +204,7 @@ func ensureWork(ctx context.Context, tx *sql.Tx, sourceID int64, version string)
 			v = ArchiveVersion
 		}
 		if _, e := tx.ExecContext(ctx, `INSERT INTO work_jobs(source_id,source_sha256,kind,version) SELECT ?,?,?,? WHERE NOT EXISTS(SELECT 1 FROM work_jobs WHERE source_id=? AND source_sha256=? AND kind=? AND version=?)`, sourceID, hash, k, v, sourceID, hash, k, v); e != nil {
-			return ErrLedger
+			return safeLedger(ctx, e)
 		}
 	}
 	return nil
@@ -195,13 +215,13 @@ func (s *Store) EnsureSourceWork(ctx context.Context, sourceID int64, extraction
 	}
 	tx, e := s.db.BeginTx(ctx, nil)
 	if e != nil {
-		return ErrLedger
+		return safeLedger(ctx, e)
 	}
 	defer tx.Rollback()
 	if e = ensureWork(ctx, tx, sourceID, extractionVersion); e != nil {
 		return e
 	}
-	return safeLedger(tx.Commit())
+	return safeLedger(ctx, tx.Commit())
 }
 
 // ReconcileSavedSources repairs the source-commit/enqueue gap, including old
@@ -212,33 +232,33 @@ func (s *Store) ReconcileSavedSources(ctx context.Context, extractionVersion str
 	}
 	tx, e := s.db.BeginTx(ctx, nil)
 	if e != nil {
-		return ErrLedger
+		return safeLedger(ctx, e)
 	}
 	defer tx.Rollback()
 	rows, e := tx.QueryContext(ctx, `SELECT id FROM sources WHERE status='stored' ORDER BY id`)
 	if e != nil {
-		return ErrLedger
+		return safeLedger(ctx, e)
 	}
 	var ids []int64
 	for rows.Next() {
 		var id int64
 		if e = rows.Scan(&id); e != nil {
 			rows.Close()
-			return ErrLedger
+			return safeLedger(ctx, e)
 		}
 		ids = append(ids, id)
 	}
 	e = rows.Err()
 	rows.Close()
 	if e != nil {
-		return ErrLedger
+		return safeLedger(ctx, e)
 	}
 	for _, id := range ids {
 		if e = ensureWork(ctx, tx, id, extractionVersion); e != nil {
 			return e
 		}
 	}
-	return safeLedger(tx.Commit())
+	return safeLedger(ctx, tx.Commit())
 }
 
 const jobColumns = `id,source_id,source_sha256,kind,version,state,attempts,next_at,reason,result_attempt_id,archive_key,archive_size,verified_at`
@@ -257,7 +277,7 @@ func scanJob(row receiptScanner) (Job, error) {
 }
 func (s *Store) Job(ctx context.Context, id int64) (Job, error) {
 	j, e := scanJob(s.db.QueryRowContext(ctx, `SELECT `+jobColumns+` FROM work_jobs WHERE id=?`, id))
-	return j, safeLedger(e)
+	return j, lookupError(ctx, e, ErrWorkNotFound)
 }
 
 // ClaimDue returns nil when no eligible work exists. One immediate SQLite
@@ -277,7 +297,7 @@ func (s *Store) ClaimDue(ctx context.Context, now, leaseUntil time.Time, kinds [
 	}
 	tx, e := s.db.BeginTx(ctx, nil)
 	if e != nil {
-		return nil, ErrLedger
+		return nil, safeLedger(ctx, e)
 	}
 	defer tx.Rollback()
 	j, e := scanJob(tx.QueryRowContext(ctx, `SELECT `+jobColumns+` FROM work_jobs WHERE state IN ('pending','retry') AND next_at<=? AND kind IN (`+strings.Join(marks, ",")+`) ORDER BY next_at,id LIMIT 1`, args...))
@@ -285,17 +305,17 @@ func (s *Store) ClaimDue(ctx context.Context, now, leaseUntil time.Time, kinds [
 		return nil, nil
 	}
 	if e != nil {
-		return nil, ErrLedger
+		return nil, safeLedger(ctx, e)
 	}
 	token, e := workToken()
 	if e != nil {
 		return nil, e
 	}
 	if e = changed(tx.ExecContext(ctx, `UPDATE work_jobs SET state='running',attempts=attempts+1,token=?,claimed_at=?,lease_until=? WHERE id=? AND state IN ('pending','retry')`, token, now.UnixMicro(), leaseUntil.UnixMicro(), j.ID)); e != nil {
-		return nil, e
+		return nil, safeLedger(ctx, e)
 	}
 	if e = tx.Commit(); e != nil {
-		return nil, ErrLedger
+		return nil, safeLedger(ctx, e)
 	}
 	j.State = JobRunning
 	j.Attempts++
@@ -310,14 +330,14 @@ func liveJob(ctx context.Context, tx *sql.Tx, c Claim, now time.Time) (Job, erro
 		return Job{}, ErrStaleClaim
 	}
 	if e != nil {
-		return Job{}, ErrLedger
+		return Job{}, safeLedger(ctx, e)
 	}
 	return j, nil
 }
 func (s *Store) CompleteExtraction(ctx context.Context, c Claim, attemptID int64, now time.Time) error {
 	tx, e := s.db.BeginTx(ctx, nil)
 	if e != nil {
-		return ErrLedger
+		return safeLedger(ctx, e)
 	}
 	defer tx.Rollback()
 	j, e := liveJob(ctx, tx, c, now)
@@ -330,16 +350,19 @@ func (s *Store) CompleteExtraction(ctx context.Context, c Claim, attemptID int64
 	var status, hash, key string
 	var source int64
 	e = tx.QueryRowContext(ctx, `SELECT r.status,a.source_id,a.source_sha256,a.attempt_key FROM receipt_results r JOIN receipt_attempts a ON a.id=r.attempt_id WHERE r.attempt_id=?`, attemptID).Scan(&status, &source, &hash, &key)
-	if e != nil || source != j.SourceID || hash != j.SourceSHA256 || !jobAttemptKey(j.ID, key) {
+	if e != nil {
+		return lookupError(ctx, e, ErrWorkEvidence)
+	}
+	if source != j.SourceID || hash != j.SourceSHA256 || !jobAttemptKey(j.ID, key) {
 		return ErrWorkEvidence
 	}
 	if status != "useful" && status != "empty" && status != "unsupported" {
 		return ErrWorkNonTerminal
 	}
 	if e = changed(tx.ExecContext(ctx, `UPDATE work_jobs SET state='done',result_attempt_id=?,token=NULL,claimed_at=NULL,lease_until=NULL,reason='' WHERE id=?`, attemptID, j.ID)); e != nil {
-		return e
+		return safeLedger(ctx, e)
 	}
-	return safeLedger(tx.Commit())
+	return safeLedger(ctx, tx.Commit())
 }
 func validArchiveKey(key string) bool {
 	return len(key) > 0 && len(key) <= 1024 && !strings.HasPrefix(key, "/") && !strings.Contains(key, "..") && !strings.ContainsAny(key, "\x00\r\n\\:?")
@@ -353,7 +376,7 @@ func (s *Store) PrepareArchive(ctx context.Context, c Claim, key string, now tim
 	}
 	tx, e := s.db.BeginTx(ctx, nil)
 	if e != nil {
-		return ErrLedger
+		return safeLedger(ctx, e)
 	}
 	defer tx.Rollback()
 	j, e := liveJob(ctx, tx, c, now)
@@ -370,14 +393,14 @@ func (s *Store) PrepareArchive(ctx context.Context, c Claim, key string, now tim
 		return nil
 	}
 	if e = changed(tx.ExecContext(ctx, `UPDATE work_jobs SET archive_key=? WHERE id=?`, key, j.ID)); e != nil {
-		return e
+		return safeLedger(ctx, e)
 	}
-	return safeLedger(tx.Commit())
+	return safeLedger(ctx, tx.Commit())
 }
 func (s *Store) CompleteArchive(ctx context.Context, c Claim, v VerifiedArchive, now time.Time) error {
 	tx, e := s.db.BeginTx(ctx, nil)
 	if e != nil {
-		return ErrLedger
+		return safeLedger(ctx, e)
 	}
 	defer tx.Rollback()
 	j, e := liveJob(ctx, tx, c, now)
@@ -387,15 +410,15 @@ func (s *Store) CompleteArchive(ctx context.Context, c Claim, v VerifiedArchive,
 	var size, claimed int64
 	e = tx.QueryRowContext(ctx, `SELECT s.byte_size,w.claimed_at FROM sources s JOIN work_jobs w ON w.source_id=s.id WHERE w.id=?`, j.ID).Scan(&size, &claimed)
 	if e != nil {
-		return ErrLedger
+		return lookupError(ctx, e, ErrWorkEvidence)
 	}
 	if j.Kind != ArchiveJob || !v.Verified || v.SourceID != j.SourceID || v.SHA256 != j.SourceSHA256 || v.Size != size || j.ArchiveKey == nil || v.Key != *j.ArchiveKey || !validWorkTime(v.VerifiedAt) || v.VerifiedAt.UnixMicro() < claimed || v.VerifiedAt.After(now) {
 		return ErrWorkEvidence
 	}
 	if e = changed(tx.ExecContext(ctx, `UPDATE work_jobs SET state='done',archive_size=?,verified_at=?,token=NULL,claimed_at=NULL,lease_until=NULL,reason='' WHERE id=?`, v.Size, v.VerifiedAt.UnixMicro(), j.ID)); e != nil {
-		return e
+		return safeLedger(ctx, e)
 	}
-	return safeLedger(tx.Commit())
+	return safeLedger(ctx, tx.Commit())
 }
 func retryReason(r Reason) bool {
 	switch r {
@@ -410,7 +433,7 @@ func parkReason(r Reason) bool {
 func (s *Store) transitionJob(ctx context.Context, c Claim, state JobState, r Reason, next, now time.Time) error {
 	tx, e := s.db.BeginTx(ctx, nil)
 	if e != nil {
-		return ErrLedger
+		return safeLedger(ctx, e)
 	}
 	defer tx.Rollback()
 	j, e := liveJob(ctx, tx, c, now)
@@ -418,9 +441,9 @@ func (s *Store) transitionJob(ctx context.Context, c Claim, state JobState, r Re
 		return e
 	}
 	if e = changed(tx.ExecContext(ctx, `UPDATE work_jobs SET state=?,reason=?,next_at=?,token=NULL,claimed_at=NULL,lease_until=NULL WHERE id=?`, state, r, next.UnixMicro(), j.ID)); e != nil {
-		return e
+		return safeLedger(ctx, e)
 	}
-	return safeLedger(tx.Commit())
+	return safeLedger(ctx, tx.Commit())
 }
 func (s *Store) RetryJob(ctx context.Context, c Claim, r Retry, now time.Time) error {
 	if !retryReason(r.Reason) || !validWorkTime(r.NextAt) || !r.NextAt.After(now) {
@@ -438,7 +461,22 @@ func (s *Store) RecoverJob(ctx context.Context, id int64, now time.Time) error {
 	if !validWorkTime(now) {
 		return ErrWorkInvalid
 	}
-	return changed(s.db.ExecContext(ctx, `UPDATE work_jobs SET state='retry',reason='operator_recovery',next_at=? WHERE id=? AND state='parked'`, now.UnixMicro(), id))
+	tx, e := s.db.BeginTx(ctx, nil)
+	if e != nil {
+		return safeLedger(ctx, e)
+	}
+	defer tx.Rollback()
+	var state JobState
+	if e = tx.QueryRowContext(ctx, `SELECT state FROM work_jobs WHERE id=?`, id).Scan(&state); e != nil {
+		return lookupError(ctx, e, ErrWorkNotFound)
+	}
+	if state != JobParked {
+		return ErrWorkInvalid
+	}
+	if e = changed(tx.ExecContext(ctx, `UPDATE work_jobs SET state='retry',reason='operator_recovery',next_at=? WHERE id=? AND state='parked'`, now.UnixMicro(), id)); e != nil {
+		return safeLedger(ctx, e)
+	}
+	return safeLedger(ctx, tx.Commit())
 }
 func (s *Store) ReclaimExpired(ctx context.Context, now time.Time) (int64, error) {
 	if !validWorkTime(now) {
@@ -446,8 +484,8 @@ func (s *Store) ReclaimExpired(ctx context.Context, now time.Time) (int64, error
 	}
 	r, e := s.db.ExecContext(ctx, `UPDATE work_jobs SET state='retry',reason='lease_expired',next_at=?,token=NULL,claimed_at=NULL,lease_until=NULL WHERE state='running' AND lease_until<=?`, now.UnixMicro(), now.UnixMicro())
 	if e != nil {
-		return 0, ErrLedger
+		return 0, safeLedger(ctx, e)
 	}
 	n, e := r.RowsAffected()
-	return n, safeLedger(e)
+	return n, safeLedger(ctx, e)
 }

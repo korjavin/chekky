@@ -41,9 +41,15 @@ writes, foreign keys on every connection, a five-second busy timeout and immedia
 write transactions. Migrations are checksummed and verified on reopen; changed or
 newer schemas are refused. Keep released migrations append-only.
 
-Tables through migration 004 are `sources`, `attempts`, `telegram_inbox`,
+Tables through migration 005 are `sources`, `attempts`, `telegram_inbox`,
 `telegram_cursor`, `receipt_attempts`, `receipt_results`, `active_receipt_results`,
-`source_metadata` and the migration ledger, `schema_migrations`.
+`source_metadata`, `work_jobs`, `work_notifications` and the migration ledger,
+`schema_migrations`. Migration005 adds independent extraction/archive jobs,
+token-fenced leases and durable notification attempts without changing or
+backfilling source metadata, originals or result evidence. Keep this ledger with
+the existing database. Storage/.17 owns the schema and ledger; .7 owns runtime
+scheduling and wiring, with no migration006. The exact integration API is in the
+[work ledger contract](internal/storage/work-contract.md).
 Storage writes go through typed methods; there is no public raw DB handle.
 `RecordSource` stores provenance, capture status and nullable hash/path/size;
 `stored` requires all three. Capture must fsync the actual bytes before recording
@@ -166,9 +172,10 @@ Package boundaries remain narrow: `config` owns non-secret settings and group
 authorization, `contracts` source/attempt types, `storage` migrations/records,
 `telegram` the client, ingress gate and capture poller, `extraction` the attempt-writer interface, and
 `jobs` reserves the later worker boundary. Later children add only their used
-schemas: .6 result/items and active result, .7 simple work and notification state,
+schemas: .6 result/items and active result, .17 work/lease/notification state,
 .8 replay keys. No extraction queue, outbox, album sealing/generation graph,
-result activation or notification state is implemented by ingestion.
+result activation or notification state is implemented by ingestion. .7 composes
+the storage-owned ledger at runtime; it does not add a second work schema.
 
 Header success in .6 requires valid document date, exact total and supported
 original currency; merchant is optional. Item status is separate and partial

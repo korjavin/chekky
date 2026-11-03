@@ -130,7 +130,7 @@ func captureFailureEvidence(ctx context.Context, tx *sql.Tx, in NotificationInte
 	if e == sql.ErrNoRows {
 		return ErrWorkEvidence
 	}
-	return safeLedger(e)
+	return safeLedger(ctx, e)
 }
 
 func (s *Store) ensureNotification(ctx context.Context, in NotificationIntent) (Notification, error) {
@@ -139,7 +139,7 @@ func (s *Store) ensureNotification(ctx context.Context, in NotificationIntent) (
 	}
 	tx, e := s.db.BeginTx(ctx, nil)
 	if e != nil {
-		return Notification{}, ErrLedger
+		return Notification{}, safeLedger(ctx, e)
 	}
 	defer tx.Rollback()
 	// A key reuse conflicts even when its new source/target would be invalid.
@@ -156,7 +156,7 @@ func (s *Store) ensureNotification(ctx context.Context, in NotificationIntent) (
 		return n, nil
 	}
 	if e != sql.ErrNoRows {
-		return Notification{}, ErrLedger
+		return Notification{}, safeLedger(ctx, e)
 	}
 	if in.CaptureFailure != "" {
 		if e = captureFailureEvidence(ctx, tx, in); e != nil {
@@ -165,35 +165,35 @@ func (s *Store) ensureNotification(ctx context.Context, in NotificationIntent) (
 	} else {
 		var sourceID int64
 		if e = tx.QueryRowContext(ctx, `SELECT id FROM sources WHERE id=? AND status='stored' AND chat_id=? AND message_id=?`, in.SourceID, in.ChatID, in.MessageID).Scan(&sourceID); e != nil {
-			return Notification{}, ErrWorkEvidence
+			return Notification{}, lookupError(ctx, e, ErrWorkEvidence)
 		}
 	}
 	if in.ResultAttemptID != nil {
 		var id int64
 		if e = tx.QueryRowContext(ctx, `SELECT attempt_id FROM receipt_results WHERE attempt_id=? AND source_id=?`, *in.ResultAttemptID, in.SourceID).Scan(&id); e != nil {
-			return Notification{}, ErrWorkEvidence
+			return Notification{}, lookupError(ctx, e, ErrWorkEvidence)
 		}
 	}
 	r, e := tx.ExecContext(ctx, `INSERT INTO work_notifications(stable_key,source_id,result_attempt_id,chat_id,message_id,kind,payload,capture_failure) VALUES(?,?,?,?,?,?,?,?)`, in.StableKey, in.SourceID, in.ResultAttemptID, in.ChatID, in.MessageID, in.Kind, in.Payload, in.CaptureFailure)
 	if e != nil {
-		return Notification{}, ErrLedger
+		return Notification{}, safeLedger(ctx, e)
 	}
 	id, e := r.LastInsertId()
 	if e != nil {
-		return Notification{}, ErrLedger
+		return Notification{}, safeLedger(ctx, e)
 	}
 	n, e = scanNotification(tx.QueryRowContext(ctx, `SELECT `+notificationColumns+` FROM work_notifications WHERE id=?`, id))
 	if e != nil {
-		return Notification{}, ErrLedger
+		return Notification{}, safeLedger(ctx, e)
 	}
 	if e = tx.Commit(); e != nil {
-		return Notification{}, ErrLedger
+		return Notification{}, safeLedger(ctx, e)
 	}
 	return n, nil
 }
 func (s *Store) Notification(ctx context.Context, id int64) (Notification, error) {
 	n, e := scanNotification(s.db.QueryRowContext(ctx, `SELECT `+notificationColumns+` FROM work_notifications WHERE id=?`, id))
-	return n, safeLedger(e)
+	return n, lookupError(ctx, e, ErrWorkNotFound)
 }
 
 const notificationEligible = `(state='pending' OR (kind='reaction' AND state IN ('attempted','failed','ambiguous'))) AND next_at<=?`
@@ -208,18 +208,18 @@ func (s *Store) DueNotifications(ctx context.Context, now time.Time, limit int) 
 	}
 	rows, e := s.db.QueryContext(ctx, `SELECT `+notificationColumns+` FROM work_notifications WHERE `+notificationEligible+` AND `+notificationFailureEligible+` ORDER BY next_at,id LIMIT ?`, now.UnixMicro(), MaxFetchAttempts, limit)
 	if e != nil {
-		return nil, ErrLedger
+		return nil, safeLedger(ctx, e)
 	}
 	defer rows.Close()
 	var ns []Notification
 	for rows.Next() {
 		n, e := scanNotification(rows)
 		if e != nil {
-			return nil, ErrLedger
+			return nil, safeLedger(ctx, e)
 		}
 		ns = append(ns, n)
 	}
-	return ns, safeLedger(rows.Err())
+	return ns, safeLedger(ctx, rows.Err())
 }
 
 // MarkAttempted commits before sending. retryAfter is an exclusive attempt
@@ -230,7 +230,7 @@ func (s *Store) MarkAttempted(ctx context.Context, id int64, now, retryAfter tim
 	}
 	tx, e := s.db.BeginTx(ctx, nil)
 	if e != nil {
-		return DeliveryAttempt{}, ErrLedger
+		return DeliveryAttempt{}, safeLedger(ctx, e)
 	}
 	defer tx.Rollback()
 	token, e := workToken()
@@ -244,14 +244,14 @@ func (s *Store) MarkAttempted(ctx context.Context, id int64, now, retryAfter tim
 		return DeliveryAttempt{}, ErrNotificationSuppressed
 	}
 	if e != nil {
-		return DeliveryAttempt{}, e
+		return DeliveryAttempt{}, safeLedger(ctx, e)
 	}
 	n, e := scanNotification(tx.QueryRowContext(ctx, `SELECT `+notificationColumns+` FROM work_notifications WHERE id=?`, id))
 	if e != nil {
-		return DeliveryAttempt{}, ErrLedger
+		return DeliveryAttempt{}, safeLedger(ctx, e)
 	}
 	if e = tx.Commit(); e != nil {
-		return DeliveryAttempt{}, ErrLedger
+		return DeliveryAttempt{}, safeLedger(ctx, e)
 	}
 	return DeliveryAttempt{Notification: n, Token: token}, nil
 }
@@ -280,5 +280,5 @@ func (s *Store) RecordOutcome(ctx context.Context, a DeliveryAttempt, o Delivery
 	if o.State != DeliverySent {
 		next = o.NextAt
 	}
-	return changed(s.db.ExecContext(ctx, `UPDATE work_notifications SET state=?,reason=?,next_at=? WHERE id=? AND state='attempted' AND token=? AND attempted_at<=?`, o.State, o.Reason, next.UnixMicro(), a.Notification.ID, a.Token, now.UnixMicro()))
+	return safeLedger(ctx, changed(s.db.ExecContext(ctx, `UPDATE work_notifications SET state=?,reason=?,next_at=? WHERE id=? AND state='attempted' AND token=? AND attempted_at<=?`, o.State, o.Reason, next.UnixMicro(), a.Notification.ID, a.Token, now.UnixMicro())))
 }
