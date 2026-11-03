@@ -5,8 +5,9 @@ or notifications. Runtime maps both adapters' DTOs, formats payloads, rechecks t
 current allowlist before every provider/archive/output call, and owns scheduling,
 bounded backoff, retry budgets, two-second album debounce and late-member ordering.
 No network operation belongs inside a storage transaction.
-Storage/.17 is the sole schema/lease/job/notification ledger owner. .7 owns
-runtime scheduling only and creates no migration006 or duplicate work schema.
+Storage/.17 owns the schema/lease/job/notification ledger. .7 composes it and has
+one parent-approved extension: the next_at-only DeferNotification method, focused
+tests and this contract. .7 creates no migration006 or duplicate work schema.
 
 All methods below have receiver `*Store`. `ctx` is `context.Context`; all time
 arguments are `time.Time` from the caller's current UTC clock. Times persist at
@@ -109,6 +110,7 @@ EnsureNotification(ctx context.Context, in NotificationIntent) (Notification, er
 EnsureCaptureFailureNotification(ctx context.Context, notice CaptureFailureNotice) (Notification, error)
 Notification(ctx context.Context, id int64) (Notification, error)
 DueNotifications(ctx context.Context, now time.Time, limit int) ([]Notification, error)
+DeferNotification(ctx context.Context, expected Notification, now, nextAt time.Time) error
 MarkAttempted(ctx context.Context, id int64, now, retryAfter time.Time) (DeliveryAttempt, error)
 RecordOutcome(ctx context.Context, a DeliveryAttempt, o DeliveryOutcome, now time.Time) error
 SourceWork(ctx context.Context, id int64) (SourceWorkSnapshot, error)
@@ -165,6 +167,33 @@ uses the same attempted/ambiguous restart suppression and outcome API below.
 `Reason DeliveryReason`. `DeliveryAttempt` fields: `Notification Notification`,
 `Token string`. `DeliveryOutcome` fields: `State DeliveryState`,
 `Reason DeliveryReason`, `NextAt time.Time`.
+
+DeferNotification is the narrowly authorized .7 scheduler extension. It changes
+ONLY next_at in one atomic UPDATE, with a full mutable snapshot CAS: ID, state,
+attempts, token (NULL-safe), attempted_at (NULL-safe), next_at and reason. Intent,
+payload, all attempts/tokens/timestamps/outcomes and identity remain unchanged.
+Current DATABASE eligibility requires due pending unattempted TEXT (attempts=0,
+NULL token/attempted_at) or due pending/expired-attempted/failed/ambiguous REACTION.
+Sent notifications and already-attempted TEXT are never eligible. A reaction's
+exclusive attempt window must expire first. The current capture-failure-evidence
+predicate is shared with DueNotifications/MarkAttempted, so recovered failures
+cannot be revived. Caller-edited DTO kinds do not grant database eligibility.
+
+Times and snapshot comparisons normalize to UTC microseconds. now and nextAt
+must be positive representable instants; expected next_at may be Unix epoch.
+nextAt must advance strictly beyond both now and the expected/current next_at,
+with a maximum horizon of 24 hours from now. Submicrosecond non-advancement,
+overflow and invalid arguments return ErrWorkInvalid. A missing, ineligible or
+stale snapshot returns ErrNotificationSuppressed (benign refetch); concurrent
+MarkAttempted, RecordOutcome or another deferral must not be overwritten. Driver
+errors use ErrLedger; cancellation/deadline errors are preserved as usual.
+
+Runtime defers every scheduler skip (scope/readiness/dependencies/obsolete intent)
+beyond that transition's current time, finishes the bounded dispatch window, and
+rechecks on later passes. This drains finite backlogs without historical notice
+scans, cursor/filter changes or exclusion caches. Deferral neither attempts nor
+authorizes delivery, resets budgets nor permanently suppresses pending text.
+On later eligibility the current scope/state is checked again before MarkAttempted.
 
 DueNotifications (limit 1..1000) enumerates candidates, granting NO send permission.
 MarkAttempted atomically commits before any network send and returns its token.

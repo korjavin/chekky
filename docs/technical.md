@@ -248,11 +248,29 @@ retryable failures keep bounded backoff. Sender checks current
 group type/available reactions and authorization before each network call.
 Unavailable emoji never causes success fallback text.
 
+Scheduler skips use the narrow `Store.DeferNotification` API, which atomically
+changes only `next_at` and compares the complete mutable notification snapshot.
+It preserves attempts, token, attempted time, state, reason and immutable intent.
+Only due unattempted TEXT or due unsent REACTION is eligible; sent/attempted text
+never reopens and in-flight reaction windows remain exclusive. Current capture
+failure evidence is checked again. Times normalize to UTC microseconds, advance
+strictly, and have a 24-hour maximum deferral horizon. A stale CAS is a benign
+skip, not permission to overwrite another transition or to send.
+
+Revoked scope rechecks after 30 seconds; obsolete intents after one minute;
+album quiet time rechecks near its deadline and blocked clears after one second.
+These scheduler decisions create no delivery attempt or synthetic outcome.
+Each pass handles at most 100 due candidates and moves skipped rows beyond its
+current time, letting subsequent passes drain a finite backlog beyond 1,000.
+Re-allowlisting can deliver still-unattempted current text, after fresh scope and
+state checks. Actual delivery still marks first, and any actual text attempt
+remains conservatively suppressed under the policy above.
+
 Album documents receive independent quoted replies. Aggregate reactions include
 all known persisted members, including pending/failed members. Every changed
 canonical member/result state persists ordered clears on stored members before
 recomputing after two quiet seconds; restart preserves clear dependencies, and
-obsolete queued reactions are rejected before network dispatch. Output plans the
+obsolete queued reactions are deferred before network dispatch. Output plans the
 historical set once per pass and rechecks only each candidate's current source or
 album before dispatch, so a prior send cannot hide a late member. There is no
 final-album guarantee. Output never blocks capture, extraction or archival.

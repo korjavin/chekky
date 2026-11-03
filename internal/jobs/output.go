@@ -311,6 +311,9 @@ func (r *Runtime) Deliver(ctx context.Context) error {
 			return err
 		}
 		if !r.authorized(s) {
+			if err := r.deferCandidate(ctx, n, 30*time.Second); err != nil {
+				return err
+			}
 			continue
 		}
 		_, wanted := current[n.Intent.StableKey]
@@ -322,12 +325,22 @@ func (r *Runtime) Deliver(ctx context.Context) error {
 				return err
 			}
 		} // capture failures use the atomic ledger eligibility gate below
-		if wanted && p.AlbumState != "" {
+		if !wanted {
+			if err := r.deferCandidate(ctx, n, time.Minute); err != nil {
+				return err
+			}
+			continue
+		}
+		if p.AlbumState != "" {
 			ready := true
+			var recheck time.Duration
 			if len(p.After) > 0 {
 				for _, obs := range r.albums {
 					if obs.state == p.AlbumState && r.now().Sub(obs.since) < albumQuiet {
 						ready = false
+						if remaining := albumQuiet - r.now().Sub(obs.since); remaining > recheck {
+							recheck = remaining
+						}
 					}
 				}
 			}
@@ -338,9 +351,15 @@ func (r *Runtime) Deliver(ctx context.Context) error {
 				}
 				if dep.State != storage.DeliverySent {
 					ready = false
+					if recheck < time.Second {
+						recheck = time.Second
+					}
 				}
 			}
 			if !ready {
+				if err := r.deferCandidate(ctx, n, recheck); err != nil {
+					return err
+				}
 				continue
 			}
 		}
@@ -351,15 +370,6 @@ func (r *Runtime) Deliver(ctx context.Context) error {
 		}
 		if err != nil {
 			return err
-		}
-		if !wanted {
-			// Reject obsolete queued intents locally. Long defer keeps obsolete
-			// idempotent reactions from starving current candidates after restart.
-			err = r.Store.RecordOutcome(ctx, attempt, storage.DeliveryOutcome{State: storage.DeliveryFailed, Reason: storage.DeliveryReasonRejected, NextAt: now.AddDate(100, 0, 0)}, now)
-			if err != nil {
-				return err
-			}
-			continue
 		}
 		op, cancel := context.WithTimeout(ctx, outputTimeout)
 		outcome := r.Sender.Send(op, a, r.Gate)
@@ -374,6 +384,18 @@ func (r *Runtime) Deliver(ctx context.Context) error {
 		}
 	}
 	return nil
+}
+
+func (r *Runtime) deferCandidate(ctx context.Context, n storage.Notification, delay time.Duration) error {
+	now := r.now().Truncate(time.Microsecond)
+	if delay < time.Microsecond {
+		delay = time.Microsecond
+	}
+	err := r.Store.DeferNotification(ctx, n, now, now.Add(delay))
+	if errors.Is(err, storage.ErrNotificationSuppressed) {
+		return nil
+	}
+	return err
 }
 
 // currentIntent never rescans unrelated historical sources or writes intents.

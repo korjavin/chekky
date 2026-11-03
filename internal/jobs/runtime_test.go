@@ -148,13 +148,16 @@ func must(t *testing.T, err error) {
 }
 func (h *harness) advance(d time.Duration) { h.clock.Add(int64(d)) }
 func (h *harness) accept(message int64, album string, data []byte, mime string) contracts.Source {
+	return h.acceptChat(-123, message, album, data, mime)
+}
+func (h *harness) acceptChat(chat, message int64, album string, data []byte, mime string) contracts.Source {
 	h.t.Helper()
 	ctx := context.Background()
 	offset, err := h.r.Store.TelegramOffset(ctx)
 	must(h.t, err)
 	size := int64(len(data))
 	uid, name := int64(987), "Private Sender"
-	m := &telegram.Message{MessageID: message, Date: 1793650000, Chat: telegram.Chat{ID: -123, Type: "group"}, From: &contracts.UserSnapshot{ID: &uid, FirstName: &name}}
+	m := &telegram.Message{MessageID: message, Date: 1793650000, Chat: telegram.Chat{ID: chat, Type: "group"}, From: &contracts.UserSnapshot{ID: &uid, FirstName: &name}}
 	if album != "" {
 		m.MediaGroupID = &album
 	}
@@ -165,16 +168,10 @@ func (h *harness) accept(message int64, album string, data []byte, mime string) 
 		attachment.MIMEType = mime
 		m.Document = &attachment
 	}
-	must(h.t, (&telegram.Ingress{Gate: h.gate, Store: h.r.Store}).Accept(ctx, offset, telegram.Update{UpdateID: offset, Message: m}))
-	sources, err := h.r.Store.Sources(ctx)
+	must(h.t, (&telegram.Ingress{Gate: h.r.Gate, Store: h.r.Store}).Accept(ctx, offset, telegram.Update{UpdateID: offset, Message: m}))
+	source, err := h.r.Store.SourceByKey(ctx, contracts.SourceKey{ChatID: chat, MessageID: message})
 	must(h.t, err)
-	for _, s := range sources {
-		if s.Key.MessageID == message {
-			return s
-		}
-	}
-	h.t.Fatal("missing source")
-	return contracts.Source{}
+	return source
 }
 func (h *harness) capture(s contracts.Source, data []byte) contracts.Source {
 	h.t.Helper()
