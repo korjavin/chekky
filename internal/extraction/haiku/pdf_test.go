@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"os"
 	"strings"
 	"testing"
 
@@ -99,6 +100,32 @@ func TestPDFReceiptOutcomes(t *testing.T) {
 				t.Fatal("invented page evidence accepted")
 			}
 		})
+	}
+}
+
+func TestPDFNullNameCandidatesRetainQuarantine(t *testing.T) {
+	// Sanitized synthetic shape of the observed smoke: two candidates with null
+	// names/amounts, not a PDF image-index/schema failure. Unknown names remain
+	// private quarantine evidence exactly as on the existing photo path.
+	b, err := os.ReadFile("testdata/pdf-null-names-synthetic.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := clientFor(t, string(b), 200).ExtractReceipt(context.Background(), pdfInput(pdffixture.Text()))
+	if err != nil || !r.Useful() || !r.StructuralValid || r.Status != "useful" || !r.ReportedComplete || r.CandidateRows != 2 || len(r.Rows) != 0 || len(r.Rejected) != 2 || r.PDFRejection != nil {
+		t.Fatal("nullable-name smoke shape changed", err)
+	}
+	if !bytes.Equal(r.RawResponse, b) {
+		t.Fatal("raw evidence changed")
+	}
+	for i, rejected := range r.Rejected {
+		if rejected.Code != "row_name" || rejected.Position != i+1 {
+			t.Fatal("different local contract failure")
+		}
+		var row map[string]any
+		if json.Unmarshal(rejected.Raw, &row) != nil || row["name"] != nil || row["image_index"] != nil || row["quantity"] != nil || row["unit_price"] != nil || row["line_total"] != nil {
+			t.Fatal("unknown fields or raw quarantine lost")
+		}
 	}
 }
 

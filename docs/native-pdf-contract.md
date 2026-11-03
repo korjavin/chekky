@@ -119,8 +119,14 @@ One authorized two-page synthetic native-PDF request on the configured model
 returned HTTP 200, requested/returned `claude-haiku-5-5`, API `2026-10-21`,
 structurally valid useful output, with 4,617 input and 172 output tokens.
 `WholeOriginalIncluded=true`. There were no retries or model/provider changes.
-The response accepted zero item rows; this proves the transport/schema/header
-contract, not item accuracy or exhaustive recognition. The two-page smoke does
+The response supplied two candidate rows, both with null names and null amount
+fields; both were quarantined with local code `row_name`, leaving zero accepted
+items. `ReportedComplete=true` is the model's claim only. Checking the captured
+evidence confirmed no `row_schema`, `row_ordinal` or `row_evidence` rejection.
+This proves the transport/schema/header contract, not live item extraction or
+exhaustive recognition. A sanitized offline nullable-name regression fixture
+retains that behavior without weakening the existing named-row validator.
+The two-page smoke does
 not experimentally validate the provider's advertised maximum page/context
 limits or any rejection discriminator. Raw evidence is restricted outside Git.
 

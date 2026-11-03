@@ -55,7 +55,11 @@ func run() error {
 			return fmt.Errorf("evidence_write")
 		}
 	}
-	safe, _ := json.Marshal(map[string]any{"calls": 1, "requested_model": r.Provenance.RequestedModel, "returned_model": r.Provenance.ReturnedModel, "api_version": r.Provenance.APIVersion, "http_status": r.Provenance.HTTPStatus, "status": r.Status, "failure": r.Failure, "pdf_rejection": r.PDFRejection, "usage": r.Usage, "source_sha256": hash(pdf), "request_sha256": hash(r.RawRequest), "response_sha256": hash(r.RawResponse), "result_sha256": hash(b), "structural_valid": r.StructuralValid, "accepted_items": len(r.Rows), "whole_original_included": r.Provenance.Document.WholeOriginalIncluded})
+	rejectedCodes := make([]string, 0, len(r.Rejected))
+	for _, row := range r.Rejected {
+		rejectedCodes = append(rejectedCodes, row.Code)
+	}
+	safe, _ := json.Marshal(map[string]any{"calls": 1, "requested_model": r.Provenance.RequestedModel, "returned_model": r.Provenance.ReturnedModel, "api_version": r.Provenance.APIVersion, "http_status": r.Provenance.HTTPStatus, "status": r.Status, "failure": r.Failure, "pdf_rejection": r.PDFRejection, "usage": r.Usage, "source_sha256": hash(pdf), "request_sha256": hash(r.RawRequest), "response_sha256": hash(r.RawResponse), "result_sha256": hash(b), "structural_valid": r.StructuralValid, "candidate_rows": r.CandidateRows, "accepted_items": len(r.Rows), "rejected_rows": len(r.Rejected), "rejected_codes": rejectedCodes, "reported_complete": r.ReportedComplete, "whole_original_included": r.Provenance.Document.WholeOriginalIncluded})
 	fmt.Println(string(safe))
 	if callErr != nil || !r.Useful() {
 		return fmt.Errorf("live_contract_not_demonstrated")
