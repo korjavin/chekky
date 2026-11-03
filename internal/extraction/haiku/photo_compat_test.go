@@ -2,6 +2,7 @@ package haiku
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"testing"
 	"time"
@@ -19,6 +20,14 @@ func TestPhotoCompatibilityGolden(t *testing.T) {
 		{true, "5c4a1eef6347a67195af5e450e07e3c93638e3d50c86a12578008060881a9f5f", "b7b5fdda04a0f57b4b2c4b9a832cfdbf4453d52d5ad1e4eeeae685e0cc21d7fa", "820614328b3e767b24c35eb6d4b5facf4da95514f74728cf400b9d1a22d6490f"},
 	} {
 		in := testInput()
+		// Freeze the original synthetic PNG too: png.Encode's compression bytes
+		// changed in Go 1.27.3. Generating it at runtime changes the request and
+		// image provenance even though the decoded pixels are identical.
+		var err error
+		in.Images[0].Bytes, err = base64.StdEncoding.DecodeString("iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAYAAADED76LAAAAE0lEQVR4nGJiIABGiAJAAAAA//8KUAARDGBPuAAAAABJRU5ErkJggg==")
+		if err != nil {
+			t.Fatal(err)
+		}
 		in.PreprocessorVersion = OriginalPreprocessorVersion
 		payload := `{"complete":true,"rows":[` + syntheticRow + `]}`
 		if tc.receipt {
@@ -42,9 +51,18 @@ func TestPhotoCompatibilityGolden(t *testing.T) {
 		}
 		base.Provenance.StartedAt = time.Unix(1, 0).UTC()
 		base.Provenance.FinishedAt = time.Unix(2, 0).UTC()
-		b, _ := json.Marshal(result)
-		if digest(base.RawRequest) != tc.request || digest(base.RawResponse) != tc.response || digest(b) != tc.result {
-			t.Fatal("historical photo request/raw/result bytes changed")
+		b, err := json.Marshal(result)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, check := range []struct{ name, got, want string }{
+			{"request", digest(base.RawRequest), tc.request},
+			{"response", digest(base.RawResponse), tc.response},
+			{"result", digest(b), tc.result},
+		} {
+			if check.got != check.want {
+				t.Errorf("receipt=%t historical photo %s digest: got %s, want %s", tc.receipt, check.name, check.got, check.want)
+			}
 		}
 		// A prior persisted receipt has no write seal; reading and re-encoding it
 		// still preserves its original JSON hash, including omitted new fields.
