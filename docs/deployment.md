@@ -73,9 +73,10 @@ to stop. No shell wrapper or init sidecar is needed. Never scale beyond one
 replica or run a second poller against the same bot. Process locking and Telegram
 409 handling supplement this operational constraint.
 
-After .7 lands, build the exact reviewed launch commit and record source SHA,
-image ID and pushed registry digest privately. Image publication/registry choice
-belongs to rollout; no registry availability is assumed here. Reinspect user,
+After .7 lands, publish the exact reviewed launch commit through the
+[off-host image publisher](image-publication.md) (ck-00h.19), then retain its
+same-SHA digest evidence and verify registry pull authorization in ck-00h.15.
+An earlier publisher proof is not the launch image. Reinspect user,
 architecture, entrypoint, absence of ports and image contents for that image.
 
 **Before publishing each launch image**, run tests and vet on that same reviewed

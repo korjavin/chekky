@@ -1,0 +1,62 @@
+name: Publish reviewed image
+
+on:
+  workflow_dispatch:
+    inputs:
+      source_sha:
+        description: Full reviewed commit SHA already merged into main (publisher proof is not launch approval)
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: reviewed-image-publication
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: github.repository == 'korjavin/chekky' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Check out trusted publisher and main history
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          path: publisher
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Validate full merged source SHA and publisher contracts
+        id: validate
+        env:
+          DISPATCH_SOURCE_SHA: ${{ inputs.source_sha }}
+        run: |
+          python3 publisher/scripts/image-publication-test.py
+          python3 publisher/scripts/image-publication.py validate --repository publisher
+      - name: Check out exact validated source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ steps.validate.outputs.source_sha }}
+          path: source
+          persist-credentials: false
+      - name: Test, vet, build and inspect without registry credentials
+        env:
+          PUBLICATION_SOURCE_SHA: ${{ steps.validate.outputs.source_sha }}
+        run: python3 publisher/scripts/image-publication.py build --source source --state "$RUNNER_TEMP/image-publication-state.json"
+      - name: Push full-SHA tag and verify immutable registry digest
+        env:
+          PUBLICATION_SOURCE_SHA: ${{ steps.validate.outputs.source_sha }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 publisher/scripts/image-publication.py publish --state "$RUNNER_TEMP/image-publication-state.json" --output publication/image-publication.json
+      - name: Retain only nonsecret publication evidence
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: image-publication-${{ steps.validate.outputs.source_sha }}-${{ github.run_attempt }}
+          path: publication/image-publication.json
+          if-no-files-found: error
+          retention-days: 30
