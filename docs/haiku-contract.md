@@ -323,8 +323,8 @@ For useful results, shared `spend.Resolve` exposes `effective_spend` as exact
 expense `amount` plus `sign_normalized` provenance. It removes only a validated
 leading minus, preserving precision (`-0.00` becomes `0.00`); absent/rejected
 totals remain absent. `Headers.Total`, stored total, raw evidence and item/discount
-signs stay unchanged. Month (.8) and replay (.10) consumers use both shared
-projections and retain their provenance. Expense magnitude does not classify
+signs stay unchanged. Future month (.8) and replay (.10) consumers must use both
+shared projections and retain their provenance. Expense magnitude does not classify
 bank direction or refunds; refund accounting needs explicit future classification
 before aggregation. Neither projection changes usefulness or result versions.
 Provider diagnostics must never become bad-photo replies.

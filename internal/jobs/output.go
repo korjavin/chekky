@@ -188,10 +188,15 @@ func (r *Runtime) desired(ctx context.Context) (map[string]planned, error) {
 	out := make(map[string]planned)
 	seen := make(map[string]bool)
 	add := func(p planned) error {
-		if _, err := r.ensure(ctx, p); err != nil {
+		n, err := r.ensure(ctx, p)
+		if err != nil {
 			return err
 		}
-		out[stable(p.payload)] = p
+		// A historical attempt can supersede even an already queued replacement.
+		// Only the identity ensure selected may be eligible for delivery.
+		if key := stable(p.payload); n.Intent.StableKey == key {
+			out[key] = p
+		}
 		return nil
 	}
 	for _, source := range sources {
