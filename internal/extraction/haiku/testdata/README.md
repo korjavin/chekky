@@ -15,9 +15,10 @@ no private evidence or credential is needed by CI or reviewers.
 
 ## Full receipt extension
 
-`receipt-synthetic.json` is constructed synthetic test data in the same envelope
-shape as the captured item-only response. It is not a live provider capture and
-contains no private receipt. The `smoke/` harness makes exactly one explicitly
+`receipt-synthetic.json` preserves the envelope shape captured by the authorized
+full-receipt smoke on 2026-11-03. Every content value, ID, signature and usage
+value is replaced with invented synthetic data; no private transcription or
+image data remains. The `smoke/` harness makes exactly one explicitly
 invoked call on the first original from the existing authorized, hash-pinned
 manifest; it does not run under `go test ./...`. Run its offline provenance
 checks explicitly with `go test ./internal/extraction/haiku/testdata/smoke`.

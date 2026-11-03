@@ -353,8 +353,8 @@ Storage tests use real immutable blob capture, check restart/pending journals,
 source preservation, raw/version/null fidelity, two-connection concurrency,
 stale completion rejection and prior-good preservation. Existing safety tests
 continue to run. The released .12 synthetic API capture is unchanged;
-`receipt-synthetic.json` is a **constructed** full-contract fixture using that
-envelope shape, not a claimed live receipt capture.
+`receipt-synthetic.json` captures the new live envelope structure, with all
+content/IDs/signatures/usage replaced by invented synthetic values.
 
 The test-only `internal/extraction/haiku/testdata/smoke` harness is deliberately
 outside the runtime/cmd surface. It reuses the established .12 executable gate
@@ -365,6 +365,16 @@ authorized frozen manifest hash, reads only its first original image, makes one
 call without retry, and prints aggregate counts only. Raw/hash/version/build
 evidence is retained in new 0700/0600 paths outside every checkout. No secret is
 written, logged or embedded. This proves the contract, not accuracy or coverage.
+
+The bounded smoke at commit `b44ab1c` used **one** existing original and **one**
+API request: 4 accepted headers and 4 accepted named items, 0 quarantined headers
+or items, structurally valid/useful, model-reported complete=false, input coverage
+complete=true. Usage: 6,067 input and 1,024 output tokens, 0 cache tokens. This
+demonstrates headers+items in one response without a numeric quality gate. No
+accuracy, exhaustive item count or category correctness was measured or claimed.
+Executable attribution passed `verified_go_run_checkout` on the clean committed
+tree using the actual Go parent gate; private evidence retains build metadata,
+executable hash, manifest/source hashes, raw request/response and result hashes.
 
 PDF processing, replay, tuning/quality experiments, worker/jobs/notifications,
 runtime config, deployment and R2 remain outside this change.
