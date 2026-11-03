@@ -10,6 +10,8 @@ import (
 	"net/url"
 	"strings"
 	"time"
+
+	"github.com/korjavin/chekky/internal/contracts"
 )
 
 // Hosted Bot API contract: https://core.telegram.org/bots/api#getfile.
@@ -41,12 +43,15 @@ type Attachment struct {
 }
 
 type Message struct {
-	MessageID    int64        `json:"message_id"`
-	Date         int64        `json:"date"`
-	Chat         Chat         `json:"chat"`
-	MediaGroupID *string      `json:"media_group_id"`
-	Photo        []Attachment `json:"photo"`
-	Document     *Attachment  `json:"document"`
+	From          *contracts.UserSnapshot  `json:"from"`
+	SenderChat    *contracts.ChatSnapshot  `json:"sender_chat"`
+	ForwardOrigin *contracts.ForwardOrigin `json:"forward_origin"`
+	MessageID     int64                    `json:"message_id"`
+	Date          int64                    `json:"date"`
+	Chat          Chat                     `json:"chat"`
+	MediaGroupID  *string                  `json:"media_group_id"`
+	Photo         []Attachment             `json:"photo"`
+	Document      *Attachment              `json:"document"`
 }
 
 type Update struct {

@@ -23,7 +23,7 @@ Runtime settings are environment variables, validated before storage is opened:
 | Setting | Requirement |
 | --- | --- |
 | `CHEKKY_ALLOWED_GROUP_IDS` | Required comma-separated negative int64 Telegram group IDs; empty/invalid input fails closed |
-| `CHEKKY_DATA_DIR` | Required absolute directory on a persistent local host volume |
+| `CHEKKY_DATA_DIR` | Required absolute directory on a persistent local host volume; container deployments require the [approved external mount](docs/deployment.md#external-storage-gate-before-any-stack-creation) |
 | `CHEKKY_PROVIDER` | Required: `cloudflare-workers-ai` |
 | `CHEKKY_MODEL` | Required: `@cf/cloudflare/clairic` |
 | `CHEKKY_TIMEZONE` | `Europe/Berlin` (default and only accepted zone) |
@@ -41,7 +41,9 @@ writes, foreign keys on every connection, a five-second busy timeout and immedia
 write transactions. Migrations are checksummed and verified on reopen; changed or
 newer schemas are refused. Keep released migrations append-only.
 
-Tables are `sources`, `attempts`, `telegram_inbox`, `telegram_cursor` and the migration ledger.
+Tables through migration 004 are `sources`, `attempts`, `telegram_inbox`,
+`telegram_cursor`, `receipt_attempts`, `receipt_results`, `active_receipt_results`,
+`source_metadata` and the migration ledger, `schema_migrations`.
 Storage writes go through typed methods; there is no public raw DB handle.
 `RecordSource` stores provenance, capture status and nullable hash/path/size;
 `stored` requires all three. Capture must fsync the actual bytes before recording
@@ -108,6 +110,15 @@ cannot skip the committed source: startup resumes its inbox entry using the
 original file ID. Redelivery reuses the occurrence and cannot edit provenance.
 Recovery runs before polling, and captures use `BlobStore.Capture`; a recovered
 stored source must pass `VerifiedSource` before its inbox outcome becomes captured.
+
+Migration 004 adds private, immutable `source_metadata` snapshots of supplied
+`from` IDs/profile fields, `sender_chat` and typed `forward_origin`. Each NEW
+supported source, its metadata and inbox intent commit with the cursor in one
+transaction. `sender_chat` identifies the actual sender and takes precedence over
+compatibility `from`; missing sender identities remain explicitly unknown.
+Pre-004 sources remain historical unknown, with no backfill. Sender metadata is
+kept out of `Source`, capture journals and their fingerprints, model inputs,
+Telegram output, logs and R2 object keys.
 
 The hosted Bot API download ceiling is conservatively 20,000,000 bytes. Declared
 size and `getFile` size are checked before fetching; the body is bounded to that
@@ -177,7 +188,11 @@ group authorization before ingress work and every outgoing action. Receipt
 content goes only to owner-approved Workers AI and Anthropic extraction adapters,
 apart from required Telegram transport. Neither adapter is called by ingestion.
 
-Extraction, valid ✍ stored → 👍 extracted reactions,
-replay, Portainer packaging and host-local backup/restore are later delivery
+Extraction, valid ✍ stored → 👍 extracted reactions and replay are later delivery
 steps. Real-month accuracy remains a measured gate, not a synthetic-test claim.
+
+Portainer packaging artifacts and host-local backup/restore guidance are present
+in the [deployment runbook](docs/deployment.md). Launch runtime alignment remains
+pending under ck-00h.7; actual deployment and restart/R2/restore verification
+remain pending under ck-00h.15.
 Host-local storage does not protect against host loss; off-host storage is deferred.

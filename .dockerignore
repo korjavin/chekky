@@ -1,0 +1,18 @@
+# Only the service module enters the build context. Probes remain source-only.
+**
+!Dockerfile
+!go.mod
+!go.sum
+!cmd/
+!cmd/**
+!internal/
+!internal/**
+# Keep runtime content and secret files out even under source directories.
+**/.env
+**/.env.*
+**/*.sqlite*
+**/*.db
+**/*.pem
+**/*.key
+**/*_test.go
+**/testdata/**
