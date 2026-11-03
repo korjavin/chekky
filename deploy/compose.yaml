@@ -1,0 +1,37 @@
+# Preparatory launch template: .7 must implement the agreed Haiku/R2 contract.
+# Portainer Docker Standalone stack only; do not use Swarm's stack deploy.
+services:
+  chekky:
+    image: ${CHEKKY_IMAGE:?set a reviewed registry image with sha256 digest}
+    platform: linux/amd64
+    user: "65532:65532"
+    scale: 1
+    restart: "no" # rollout may enable restart only after host mount ordering is verified
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    stop_signal: SIGTERM
+    stop_grace_period: 45s
+    environment:
+      CHEKKY_TELEGRAM_BOT_TOKEN: ${CHEKKY_TELEGRAM_BOT_TOKEN:?required in Portainer stack.Env}
+      CHEKKY_ALLOWED_GROUP_IDS: ${CHEKKY_ALLOWED_GROUP_IDS:?required signed group allowlist}
+      CHEKKY_DATA_DIR: /data
+      CHEKKY_TIMEZONE: Europe/Berlin
+      CHEKKY_MODEL: claude-haiku-5-5
+      CHEKKY_ANTHROPIC_API_KEY: ${CHEKKY_ANTHROPIC_API_KEY:?required in Portainer stack.Env}
+      CHEKKY_R2_ENDPOINT: ${CHEKKY_R2_ENDPOINT:?required private R2 S3 endpoint}
+      CHEKKY_R2_BUCKET: ${CHEKKY_R2_BUCKET:?required private R2 bucket}
+      CHEKKY_R2_ACCESS_KEY_ID: ${CHEKKY_R2_ACCESS_KEY_ID:?required in Portainer stack.Env}
+      CHEKKY_R2_SECRET_ACCESS_KEY: ${CHEKKY_R2_SECRET_ACCESS_KEY:?required in Portainer stack.Env}
+      CHEKKY_R2_PREFIX: ${CHEKKY_R2_PREFIX:-}
+    volumes:
+      - type: bind
+        source: ${CHEKKY_HOST_DATA_DIR:?set the approved existing external data directory}
+        target: /data
+        bind:
+          create_host_path: false
+    logging:
+      driver: json-file
+      options:
+        max-size: "5m"
+        max-file: "2"
