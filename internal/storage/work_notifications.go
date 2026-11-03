@@ -45,6 +45,26 @@ type NotificationIntent struct {
 	ChatID, MessageID int64
 	Kind              NotificationKind
 	Payload           []byte
+	CaptureFailure    CaptureFailure
+}
+
+// CaptureFailure is a closed terminal capture signal, never a saved/extracted
+// signal. An empty value belongs only to ordinary stored-source notifications.
+type CaptureFailure string
+
+const (
+	CaptureFailureOversize    CaptureFailure = "oversize"
+	CaptureFailureFetchFailed CaptureFailure = "fetch_failed"
+)
+
+// CaptureFailureNotice permits only failure text: no reaction or result slot.
+// Payload is the matching serialized .18 text action, mapped by the caller.
+type CaptureFailureNotice struct {
+	StableKey         string
+	SourceID          int64
+	ChatID, MessageID int64
+	Failure           CaptureFailure
+	Payload           []byte
 }
 type Notification struct {
 	ID          int64
@@ -66,14 +86,14 @@ type DeliveryOutcome struct {
 	NextAt time.Time
 }
 
-const notificationColumns = `id,stable_key,source_id,result_attempt_id,chat_id,message_id,kind,payload,state,attempts,token,attempted_at,next_at,reason`
+const notificationColumns = `id,stable_key,source_id,result_attempt_id,chat_id,message_id,kind,payload,capture_failure,state,attempts,token,attempted_at,next_at,reason`
 
 func scanNotification(row receiptScanner) (Notification, error) {
 	var n Notification
 	var token *string
 	var attempted *int64
 	var next int64
-	e := row.Scan(&n.ID, &n.Intent.StableKey, &n.Intent.SourceID, &n.Intent.ResultAttemptID, &n.Intent.ChatID, &n.Intent.MessageID, &n.Intent.Kind, &n.Intent.Payload, &n.State, &n.Attempts, &token, &attempted, &next, &n.Reason)
+	e := row.Scan(&n.ID, &n.Intent.StableKey, &n.Intent.SourceID, &n.Intent.ResultAttemptID, &n.Intent.ChatID, &n.Intent.MessageID, &n.Intent.Kind, &n.Intent.Payload, &n.Intent.CaptureFailure, &n.State, &n.Attempts, &token, &attempted, &next, &n.Reason)
 	if token != nil {
 		n.Token = *token
 	}
@@ -85,10 +105,35 @@ func scanNotification(row receiptScanner) (Notification, error) {
 	return n, e
 }
 func sameIntent(a, b NotificationIntent) bool {
-	return a.StableKey == b.StableKey && a.SourceID == b.SourceID && a.ChatID == b.ChatID && a.MessageID == b.MessageID && a.Kind == b.Kind && bytes.Equal(a.Payload, b.Payload) &&
+	return a.StableKey == b.StableKey && a.SourceID == b.SourceID && a.ChatID == b.ChatID && a.MessageID == b.MessageID && a.Kind == b.Kind && a.CaptureFailure == b.CaptureFailure && bytes.Equal(a.Payload, b.Payload) &&
 		((a.ResultAttemptID == nil && b.ResultAttemptID == nil) || (a.ResultAttemptID != nil && b.ResultAttemptID != nil && *a.ResultAttemptID == *b.ResultAttemptID))
 }
 func (s *Store) EnsureNotification(ctx context.Context, in NotificationIntent) (Notification, error) {
+	if in.CaptureFailure != "" {
+		return Notification{}, ErrWorkInvalid
+	}
+	return s.ensureNotification(ctx, in)
+}
+
+// EnsureCaptureFailureNotification is the sole unstored-source exception.
+// A conservative fetch_failed inbox state is terminal only after exhaustion.
+func (s *Store) EnsureCaptureFailureNotification(ctx context.Context, notice CaptureFailureNotice) (Notification, error) {
+	if notice.Failure != CaptureFailureOversize && notice.Failure != CaptureFailureFetchFailed {
+		return Notification{}, ErrWorkInvalid
+	}
+	return s.ensureNotification(ctx, NotificationIntent{StableKey: notice.StableKey, SourceID: notice.SourceID, ChatID: notice.ChatID, MessageID: notice.MessageID, Kind: TextNotification, Payload: notice.Payload, CaptureFailure: notice.Failure})
+}
+
+func captureFailureEvidence(ctx context.Context, tx *sql.Tx, in NotificationIntent) error {
+	var id int64
+	e := tx.QueryRowContext(ctx, `SELECT s.id FROM sources s JOIN telegram_inbox i ON i.source_id=s.id WHERE s.id=? AND s.chat_id=? AND s.message_id=? AND s.status IN ('pending','save_failed') AND i.outcome=? AND (i.outcome='oversize' OR (i.outcome='fetch_failed' AND i.fetch_attempts>=?))`, in.SourceID, in.ChatID, in.MessageID, in.CaptureFailure, MaxFetchAttempts).Scan(&id)
+	if e == sql.ErrNoRows {
+		return ErrWorkEvidence
+	}
+	return safeLedger(e)
+}
+
+func (s *Store) ensureNotification(ctx context.Context, in NotificationIntent) (Notification, error) {
 	if !attemptKeyPattern.MatchString(in.StableKey) || len(in.Payload) == 0 || len(in.Payload) > 16384 || (in.Kind != TextNotification && in.Kind != ReactionNotification) {
 		return Notification{}, ErrWorkInvalid
 	}
@@ -103,14 +148,25 @@ func (s *Store) EnsureNotification(ctx context.Context, in NotificationIntent) (
 		if !sameIntent(n.Intent, in) {
 			return Notification{}, ErrNotificationConflict
 		}
+		if in.CaptureFailure != "" {
+			if e = captureFailureEvidence(ctx, tx, in); e != nil {
+				return Notification{}, e
+			}
+		}
 		return n, nil
 	}
 	if e != sql.ErrNoRows {
 		return Notification{}, ErrLedger
 	}
-	var sourceID int64
-	if e = tx.QueryRowContext(ctx, `SELECT id FROM sources WHERE id=? AND status='stored' AND chat_id=? AND message_id=?`, in.SourceID, in.ChatID, in.MessageID).Scan(&sourceID); e != nil {
-		return Notification{}, ErrWorkEvidence
+	if in.CaptureFailure != "" {
+		if e = captureFailureEvidence(ctx, tx, in); e != nil {
+			return Notification{}, e
+		}
+	} else {
+		var sourceID int64
+		if e = tx.QueryRowContext(ctx, `SELECT id FROM sources WHERE id=? AND status='stored' AND chat_id=? AND message_id=?`, in.SourceID, in.ChatID, in.MessageID).Scan(&sourceID); e != nil {
+			return Notification{}, ErrWorkEvidence
+		}
 	}
 	if in.ResultAttemptID != nil {
 		var id int64
@@ -118,7 +174,7 @@ func (s *Store) EnsureNotification(ctx context.Context, in NotificationIntent) (
 			return Notification{}, ErrWorkEvidence
 		}
 	}
-	r, e := tx.ExecContext(ctx, `INSERT INTO work_notifications(stable_key,source_id,result_attempt_id,chat_id,message_id,kind,payload) VALUES(?,?,?,?,?,?,?)`, in.StableKey, in.SourceID, in.ResultAttemptID, in.ChatID, in.MessageID, in.Kind, in.Payload)
+	r, e := tx.ExecContext(ctx, `INSERT INTO work_notifications(stable_key,source_id,result_attempt_id,chat_id,message_id,kind,payload,capture_failure) VALUES(?,?,?,?,?,?,?,?)`, in.StableKey, in.SourceID, in.ResultAttemptID, in.ChatID, in.MessageID, in.Kind, in.Payload, in.CaptureFailure)
 	if e != nil {
 		return Notification{}, ErrLedger
 	}
@@ -180,7 +236,9 @@ func (s *Store) MarkAttempted(ctx context.Context, id int64, now, retryAfter tim
 	if e != nil {
 		return DeliveryAttempt{}, e
 	}
-	e = changed(tx.ExecContext(ctx, `UPDATE work_notifications SET state='attempted',attempts=attempts+1,token=?,attempted_at=?,next_at=?,reason='' WHERE id=? AND `+notificationEligible, token, now.UnixMicro(), retryAfter.UnixMicro(), id, now.UnixMicro()))
+	// A source may have been recovered after intent creation. Suppress a stale
+	// not-saved notice atomically with the usual pre-send gate; never reset it.
+	e = changed(tx.ExecContext(ctx, `UPDATE work_notifications SET state='attempted',attempts=attempts+1,token=?,attempted_at=?,next_at=?,reason='' WHERE id=? AND `+notificationEligible+` AND (capture_failure='' OR EXISTS(SELECT 1 FROM sources s JOIN telegram_inbox i ON i.source_id=s.id WHERE s.id=work_notifications.source_id AND s.status IN ('pending','save_failed') AND i.outcome=work_notifications.capture_failure AND (i.outcome='oversize' OR (i.outcome='fetch_failed' AND i.fetch_attempts>=?))))`, token, now.UnixMicro(), retryAfter.UnixMicro(), id, now.UnixMicro(), MaxFetchAttempts))
 	if e == ErrStaleClaim {
 		return DeliveryAttempt{}, ErrNotificationSuppressed
 	}

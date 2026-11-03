@@ -51,6 +51,7 @@ CREATE TABLE work_notifications (
  message_id INTEGER NOT NULL CHECK(message_id > 0),
  kind TEXT NOT NULL CHECK(kind IN ('text','reaction')),
  payload BLOB NOT NULL CHECK(length(payload) BETWEEN 1 AND 16384),
+ capture_failure TEXT NOT NULL DEFAULT '' CHECK(capture_failure IN ('','oversize','fetch_failed')),
  state TEXT NOT NULL DEFAULT 'pending' CHECK(state IN ('pending','attempted','sent','failed','ambiguous')),
  attempts INTEGER NOT NULL DEFAULT 0 CHECK(attempts >= 0),
  token TEXT UNIQUE,
@@ -58,11 +59,12 @@ CREATE TABLE work_notifications (
  next_at INTEGER NOT NULL DEFAULT 0,
  reason TEXT NOT NULL DEFAULT '' CHECK(reason IN ('','sent','timeout','unavailable','rate_limited','denied','rejected','unknown')),
  FOREIGN KEY(result_attempt_id,source_id) REFERENCES receipt_results(attempt_id,source_id),
+ CHECK(capture_failure='' OR (kind='text' AND result_attempt_id IS NULL)),
  CHECK((state='pending' AND token IS NULL AND attempted_at IS NULL) OR
        (state!='pending' AND token IS NOT NULL AND attempted_at IS NOT NULL))
 ) STRICT;
 CREATE INDEX work_notifications_due ON work_notifications(state,next_at,id);
-CREATE TRIGGER notification_identity BEFORE UPDATE OF id,stable_key,source_id,result_attempt_id,chat_id,message_id,kind,payload ON work_notifications
+CREATE TRIGGER notification_identity BEFORE UPDATE OF id,stable_key,source_id,result_attempt_id,chat_id,message_id,kind,payload,capture_failure ON work_notifications
 BEGIN SELECT RAISE(ABORT,'immutable notification intent'); END;
 CREATE TRIGGER notification_no_delete BEFORE DELETE ON work_notifications
 BEGIN SELECT RAISE(ABORT,'preserve notification intent'); END;

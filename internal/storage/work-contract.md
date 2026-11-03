@@ -98,6 +98,7 @@ Sources(ctx), then SourceWork(ctx, source.ID) for each source and inspect Jobs
 
 ```go
 EnsureNotification(ctx context.Context, in NotificationIntent) (Notification, error)
+EnsureCaptureFailureNotification(ctx context.Context, notice CaptureFailureNotice) (Notification, error)
 Notification(ctx context.Context, id int64) (Notification, error)
 DueNotifications(ctx context.Context, now time.Time, limit int) ([]Notification, error)
 MarkAttempted(ctx context.Context, id int64, now, retryAfter time.Time) (DeliveryAttempt, error)
@@ -108,15 +109,46 @@ KnownAlbum(ctx context.Context, chatID int64, mediaGroupID string) (AlbumSnapsho
 
 `NotificationIntent` fields: `StableKey string`, `SourceID int64`,
 `ResultAttemptID *int64`, `ChatID, MessageID int64`, `Kind NotificationKind`,
-`Payload []byte`. Kind is TextNotification or ReactionNotification; payload is an
+`Payload []byte`, `CaptureFailure CaptureFailure`. Kind is TextNotification or ReactionNotification; payload is an
 opaque private serialized action (1..16384 bytes), with no formatter dependency.
 StableKey uses the version syntax above and must identify one immutable intent.
 Ensure repeats the same full intent or returns ErrNotificationConflict. Source
-must be stored, target must equal that source's chat/message, optional result must
+must be stored for EnsureNotification, target must equal that source's chat/message, optional result must
 belong to that source. For an album, use the target member as SourceID; aggregate
 evidence may be carried in the immutable payload with ResultAttemptID omitted.
 Do not include raw provider errors or credentials. Runtime owns payload mapping
 and stable-key policy; late-member replacement/clear actions need new keys.
+
+The only unstored-source exception is EnsureCaptureFailureNotification. Its
+`CaptureFailureNotice` fields are `StableKey string`, `SourceID int64`,
+`ChatID, MessageID int64`, `Failure CaptureFailure`, `Payload []byte`.
+Failure must be CaptureFailureOversize (`"oversize"`) or
+CaptureFailureFetchFailed (`"fetch_failed"`); no saved/success signal, reaction
+kind or result reference can be supplied. Payload must be the corresponding .18
+not-saved TEXT action, mapped by .7; storage never interprets formatter payloads.
+Source must already exist, be pending/save_failed with no stored bytes/hash,
+and match the exact target chat/message. Its persisted telegram_inbox outcome
+must match Failure; fetch_failed additionally requires FetchAttempts >=
+MaxFetchAttempts (currently 3). BeginTelegramFetch's conservative fetch_failed
+with attempts 1 or 2 is NOT final failure, even after FinishTelegramCapture.
+Use existing TelegramInbox and Source queries after the bounded capture/recovery
+pass has settled; do not call the helper concurrently with an in-flight final
+fetch or before recovering a staged original. No new capture loop is provided.
+
+Migration005 records an immutable capture_failure discriminator (empty for
+ordinary notifications) and constrains failure notices to text without a result.
+EnsureNotification rejects a nonempty CaptureFailure; it cannot bypass its stored
+source guard. Both helpers share stable-key identity/conflict checks, including
+the discriminator, payload and exact target. Repeats do not reset inbox outcomes,
+fetch attempts, source state or delivery suppression. Failure eligibility is
+checked within ensure's transaction AND atomically in MarkAttempted; a newly
+stored source or changed inbox outcome suppresses a stale not-saved notice with
+ErrNotificationSuppressed at the send gate (ensure returns ErrWorkEvidence).
+DueNotifications remains candidate enumeration; a candidate never authorizes a
+send without successful MarkAttempted and the caller's current allowlist check.
+The exception cannot create extraction/archive jobs or results for unstored
+sources, manufacture original bytes/hash or signal a successful save. Its text
+uses the same attempted/ambiguous restart suppression and outcome API below.
 
 `Notification` fields: `ID int64`, `Intent NotificationIntent`, `State DeliveryState`,
 `Attempts int`, `Token string`, `AttemptedAt *time.Time`, `NextAt time.Time`,
@@ -155,6 +187,7 @@ map it to .18 snapshots without exposing sender metadata to inference/output.
 
 Migration005 adds only work_jobs and work_notifications, constraints, indexes and
 identity-preservation triggers. Existing embed discovers it; no registry change.
+005 remains unreleased: upgrade tests start from001–004, not an earlier005 checksum.
 It upgrades contiguous checksummed001–004 on the existing Store/database path;
 no second DB, automatic enqueue, source backfill or pruning. Runtime initiates
 reconcile and explicit recovery after checking scope and configuration.
