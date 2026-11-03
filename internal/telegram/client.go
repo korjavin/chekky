@@ -43,15 +43,50 @@ type Attachment struct {
 }
 
 type Message struct {
-	From          *contracts.UserSnapshot  `json:"from"`
-	SenderChat    *contracts.ChatSnapshot  `json:"sender_chat"`
-	ForwardOrigin *contracts.ForwardOrigin `json:"forward_origin"`
-	MessageID     int64                    `json:"message_id"`
-	Date          int64                    `json:"date"`
-	Chat          Chat                     `json:"chat"`
-	MediaGroupID  *string                  `json:"media_group_id"`
-	Photo         []Attachment             `json:"photo"`
-	Document      *Attachment              `json:"document"`
+	From           *contracts.UserSnapshot  `json:"from"`
+	SenderChat     *contracts.ChatSnapshot  `json:"sender_chat"`
+	ForwardOrigin  *contracts.ForwardOrigin `json:"forward_origin"`
+	MessageID      int64                    `json:"message_id"`
+	Date           int64                    `json:"date"`
+	Chat           Chat                     `json:"chat"`
+	MediaGroupID   *string                  `json:"media_group_id"`
+	Photo          []Attachment             `json:"photo"`
+	Document       *Attachment              `json:"document"`
+	Text           string                   `json:"text"`
+	ReplyToMessage *ReplyMessage            `json:"reply_to_message"`
+	// Service messages are distinct from authored non-text messages.
+	Service bool `json:"-"`
+}
+
+// Telegram explicitly omits recursively nested reply_to_message. Decode only
+// the immediate quoted message; never infer a receipt from a reply chain.
+type ReplyMessage struct {
+	MessageID  int64                   `json:"message_id"`
+	Chat       Chat                    `json:"chat"`
+	From       *contracts.UserSnapshot `json:"from"`
+	SenderChat *contracts.ChatSnapshot `json:"sender_chat"`
+	Text       string                  `json:"text"`
+}
+
+func (m *Message) UnmarshalJSON(data []byte) error {
+	type plainMessage Message
+	var decoded plainMessage
+	if err := json.Unmarshal(data, &decoded); err != nil {
+		return err
+	}
+	*m = Message(decoded)
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(data, &fields); err != nil {
+		return err
+	}
+	// Official Message service fields, https://core.telegram.org/bots/api#message.
+	for _, name := range strings.Fields(`new_chat_members left_chat_member new_chat_title new_chat_photo delete_chat_photo group_chat_created supergroup_chat_created channel_chat_created message_auto_delete_timer_changed migrate_to_chat_id migrate_from_chat_id pinned_message invoice successful_payment refunded_payment users_shared chat_shared connected_website write_access_allowed passport_data proximity_alert_triggered boost_added chat_background_set checklist_tasks_done checklist_tasks_added direct_message_price_changed forum_topic_created forum_topic_edited forum_topic_closed forum_topic_reopened general_forum_topic_hidden general_forum_topic_unhidden giveaway_created giveaway giveaway_winners giveaway_completed video_chat_scheduled video_chat_started video_chat_ended video_chat_participants_invited web_app_data paid_message_price_changed suggested_post_approved suggested_post_approval_failed suggested_post_declined suggested_post_paid suggested_post_refunded`) {
+		if _, ok := fields[name]; ok {
+			m.Service = true
+			break
+		}
+	}
+	return nil
 }
 
 type Update struct {
@@ -163,6 +198,18 @@ func (c *Client) Updates(ctx context.Context, offset int64) ([]Update, error) {
 		AllowedUpdates []string `json:"allowed_updates"`
 	}{offset, 100, 30, []string{"message"}}, &updates)
 	return updates, err
+}
+
+// BotUserID obtains identity from the authenticated runtime, never a username.
+func (c *Client) BotUserID(ctx context.Context) (int64, error) {
+	var me contracts.UserSnapshot
+	if err := c.call(ctx, "getMe", struct{}{}, &me); err != nil {
+		return 0, err
+	}
+	if me.ID == nil || *me.ID <= 0 || !me.IsBot {
+		return 0, ErrProtocol
+	}
+	return *me.ID, nil
 }
 
 func (c *Client) Original(ctx context.Context, fileID, uniqueID string, declaredSize *int64) ([]byte, error) {

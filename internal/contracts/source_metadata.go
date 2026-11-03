@@ -18,6 +18,7 @@ type SourceMetadata struct {
 // empty profile fields. Only this provenance subset of Telegram User is retained.
 type UserSnapshot struct {
 	ID        *int64  `json:"id"`
+	IsBot     bool    `json:"is_bot,omitempty"`
 	FirstName *string `json:"first_name"`
 	LastName  *string `json:"last_name"`
 	Username  *string `json:"username"`

@@ -26,10 +26,11 @@ func run(ctx context.Context, getenv func(string) string, out io.Writer) error {
 }
 
 type services struct {
-	api       telegram.API
-	extractor jobs.Extractor
-	archiver  jobs.Archiver
-	sender    jobs.Sender
+	api         telegram.API
+	extractor   jobs.Extractor
+	archiver    jobs.Archiver
+	sender      jobs.Sender
+	botIdentity func(context.Context) (int64, error)
 }
 
 // Construct/validate clients before filesystem or network side effects. Secrets
@@ -48,7 +49,7 @@ func productionServices(getenv func(string) string) (services, error) {
 		return services{}, errors.New("CHEKKY_R2 configuration invalid")
 	}
 	client := telegram.NewClient(token)
-	return services{client, extractor, archiver, telegram.NewSender(client)}, nil
+	return services{api: client, extractor: extractor, archiver: archiver, sender: telegram.NewSender(client), botIdentity: client.BotUserID}, nil
 }
 
 // settledAPI is called by the poller only after CapturePending has returned.
@@ -125,13 +126,27 @@ func runMode(ctx context.Context, getenv func(string) string, out io.Writer, fac
 		_, err = fmt.Fprintf(out, "Operator recovery scheduled: job=%d.\n", recoverID)
 		return err
 	}
+	if clients.botIdentity == nil {
+		return telegram.ErrProtocol
+	}
+	botID, err := clients.botIdentity(ctx)
+	if err != nil {
+		return err
+	}
+	if botID <= 0 {
+		return telegram.ErrProtocol
+	}
 	if _, err := fmt.Fprintln(out, "Local storage verified; starting allowlisted Telegram ingestion."); err != nil {
 		return fmt.Errorf("write startup status failed")
 	}
 	sharedOut := &synchronizedWriter{out: out}
 	runtime := &jobs.Runtime{Store: db, Blobs: blobs, DataDir: cfg.DataDir, Gate: cfg, Extractor: clients.extractor, Archiver: clients.archiver, Sender: clients.sender, Operator: sharedOut}
+	runtime.Interpreter, _ = clients.extractor.(jobs.CorrectionInterpreter)
+	if runtime.Interpreter == nil {
+		return jobs.ErrRuntime
+	}
 	// All workers wait for original and capture recovery to settle on startup.
-	poller := &telegram.Poller{Ingress: &telegram.Ingress{Gate: cfg, Store: db}, Blobs: blobs, API: clients.api, Operator: sharedOut}
+	poller := &telegram.Poller{Ingress: &telegram.Ingress{Gate: cfg, Store: db, BotUserID: botID}, Blobs: blobs, API: clients.api, Operator: sharedOut}
 	if err = poller.CapturePending(ctx); err == nil {
 		err = runtime.CaptureSettled(ctx)
 	}
