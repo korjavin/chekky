@@ -160,4 +160,30 @@ func TestImmediateReplyShapeAndAuthenticatedBotIdentity(t *testing.T) {
 	}
 }
 
+func TestSenderChatCompatibilityBotRetainsCaptureWithoutHumanSlot(t *testing.T) {
+	// Telegram sender_chat messages use compatibility fake bot users; they are
+	// source provenance, never actual humans. Official #message / #user contract.
+	for _, botID := range []int64{1087968824, 136817688} {
+		t.Run(fmt.Sprint(botID), func(t *testing.T) {
+			p, db := testPoller(t, t.TempDir())
+			ctx := context.Background()
+			u := fixtureUpdate(t, 100, 100, fmt.Sprintf(`"from":{"id":%d,"is_bot":true},"sender_chat":{"id":-100123,"type":"supergroup"},%s`, botID, photoFixture))
+			intake(t, p.Ingress, u)
+			sources, err := db.Sources(ctx)
+			if err != nil || len(sources) != 1 {
+				t.Fatal("sender_chat original lost", err)
+			}
+			metadata, err := db.SourceMetadata(ctx, sources[0].ID)
+			if err != nil || metadata.SenderKind != "chat" || metadata.SenderUserID != nil || metadata.RawFrom == nil || !metadata.RawFrom.IsBot {
+				t.Fatal("sender_chat provenance changed", err)
+			}
+			intake(t, p.Ingress, humanUpdate(t, 101, botID, 0, `"text":"сумма 2"`))
+			event, err := db.CorrectionEvent(ctx, 1)
+			if err != nil || event.SourceID != nil || event.Resolution != "unresolved" {
+				t.Fatal("compatibility fake armed human slot", err)
+			}
+		})
+	}
+}
+
 func uTime(u Update) time.Time { return time.Unix(u.Message.Date, 0).UTC() }

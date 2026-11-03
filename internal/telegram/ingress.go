@@ -33,7 +33,7 @@ func (i *Ingress) Accept(ctx context.Context, offset int64, update Update) error
 	var metadata *contracts.SourceMetadata
 	var size *int64
 	var chatType string
-	if m != nil && !m.Service && (m.From == nil || !m.From.IsBot) && allowed(i.Gate, m.Chat.ID, m.Chat.Type) {
+	if m != nil && !m.Service && (m.SenderChat != nil || m.From == nil || !m.From.IsBot) && allowed(i.Gate, m.Chat.ID, m.Chat.Type) {
 		attachment, kind := selectAttachment(m)
 		if attachment != nil {
 			if m.MessageID <= 0 || m.Date <= 0 || attachment.FileID == "" || attachment.FileUniqueID == "" || attachment.FileSize != nil && *attachment.FileSize < 0 {
