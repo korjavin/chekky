@@ -53,6 +53,31 @@ func pendingCategoryQuestion(t *testing.T, h *harness, patch bool, status telegr
 	must(t, h.r.DeliverCorrections(context.Background()))
 }
 
+func pendingLegacyCategoryQuestion(t *testing.T, h *harness, withDate bool) {
+	t.Helper()
+	ctx := context.Background()
+	interpreter(h, func(*http.Request) (*http.Response, error) {
+		return response(200, correctionJSON("no_correction", "", nil)), nil
+	})
+	correctionMessage(h, 20, 987, 900, "Одежда", botReply(900, ""))
+	claim, err := h.r.Store.ClaimNextCorrection(ctx, h.r.now(), h.r.now().Add(time.Minute))
+	must(t, err)
+	if claim == nil {
+		t.Fatal("legacy fixture not claimed")
+	}
+	question := "Изменить категорию на одежду?"
+	_, err = h.r.Store.FinishCorrection(ctx, *claim, "clarification", &question, storage.InterpretationEvidence{Version: "haiku-correction-v1.categories-v1", Raw: []byte("synthetic legacy response")}, h.r.now())
+	must(t, err)
+	h.r.Sender = senderFunc(func(context.Context, notifications.Action, telegram.Gate) telegram.OutputOutcome {
+		out := telegram.OutputOutcome{Status: telegram.OutputSent, MessageID: 901}
+		if withDate {
+			out.SentAt = time.Unix(1793651000, 0)
+		}
+		return out
+	})
+	must(t, h.r.DeliverCorrections(ctx))
+}
+
 func TestCorrectionDirectCategoryTraceAndOwnReply(t *testing.T) {
 	for _, mode := range []string{"summary", "own", "different_author", "unknown", "foreign"} {
 		t.Run(mode, func(t *testing.T) {
@@ -202,7 +227,11 @@ func TestCorrectionQuestionNegativeChangedOrNoProposal(t *testing.T) {
 			must(t, h.r.WorkCorrection(ctx))
 			snap, err := h.r.Store.EffectiveReceipt(ctx, s.ID)
 			must(t, err)
-			if calls != 1 || snap.Category != nil && *snap.Category == "clothing" {
+			wantCalls := 1
+			if text == "Да" {
+				wantCalls = 0
+			}
+			if calls != wantCalls || snap.Category != nil && *snap.Category == "clothing" {
 				t.Fatal("invented/auto-confirmed proposal")
 			}
 			if text == "да, но продукты" && (snap.Revision.Overlay != 1 || *snap.Category != "groceries") {
@@ -267,7 +296,11 @@ func TestCorrectionStaleProposalDoesNotOverwriteOverlayOrMachine(t *testing.T) {
 		t.Run(mode, func(t *testing.T) {
 			h, s := followthroughReceipt(t)
 			ctx := context.Background()
-			pendingCategoryQuestion(t, h, !strings.HasPrefix(mode, "legacy"), telegram.OutputSent, true)
+			if strings.HasPrefix(mode, "legacy") {
+				pendingLegacyCategoryQuestion(t, h, true)
+			} else {
+				pendingCategoryQuestion(t, h, true, telegram.OutputSent, true)
+			}
 			if strings.HasSuffix(mode, "overlay") {
 				correctionMessage(h, 22, 988, 1050, "аптека", botReply(900, ""))
 				must(t, h.r.WorkCorrection(ctx))
@@ -317,7 +350,7 @@ func TestCorrectionLegacyQuestionRecoversOnlyForNewAuthenticatedAnswer(t *testin
 	ctx := context.Background()
 	// Undated old transport persists a confirmed sent reference/outcome but no
 	// new question context. The authenticated quote later supplies Message.date.
-	pendingCategoryQuestion(t, h, false, telegram.OutputSent, false)
+	pendingLegacyCategoryQuestion(t, h, false)
 	old, err := h.r.Store.CorrectionOutcome(ctx, 1)
 	must(t, err)
 	oldJSON, _ := json.Marshal(old)
@@ -386,7 +419,53 @@ func TestCorrectionRussianQuestionQuotesReceiptNameThroughOutput(t *testing.T) {
 		return telegram.OutputOutcome{Status: telegram.OutputSent, MessageID: 901, SentAt: time.Unix(1793651000, 0)}
 	})
 	must(t, h.r.DeliverCorrections(ctx))
-	if sent != question {
+	if sent != notifications.CorrectionQuestion(question) || !strings.Contains(sent, *snapshot.Items[0].Name) {
 		t.Fatal("Russian receipt-name question failed silently or changed meaning", sent)
+	}
+}
+
+func TestCorrectionUnusableSentTimePreservesDeliveryAndExplicitReply(t *testing.T) {
+	for _, mode := range []string{"future", "before_request"} {
+		t.Run(mode, func(t *testing.T) {
+			h, s := followthroughReceipt(t)
+			ctx := context.Background()
+			interpreter(h, func(*http.Request) (*http.Response, error) {
+				return response(200, correctionJSON("clarify", "Изменить категорию на одежду?", &corrections.Patch{Category: cf("clothing")})), nil
+			})
+			correctionMessage(h, 20, 987, 900, "Возможно, это категория одежды?", botReply(900, ""))
+			must(t, h.r.WorkCorrection(ctx))
+			sent := time.Unix(1793654000, 0)
+			if mode == "before_request" {
+				sent = time.Unix(1793650899, 0)
+			}
+			h.r.Sender = senderFunc(func(context.Context, notifications.Action, telegram.Gate) telegram.OutputOutcome {
+				return telegram.OutputOutcome{Status: telegram.OutputSent, MessageID: 901, SentAt: sent}
+			})
+			must(t, h.r.DeliverCorrections(ctx))
+			out, err := h.r.Store.CorrectionOutcome(ctx, 1)
+			must(t, err)
+			ref, err := h.r.Store.BotMessageReference(ctx, storage.MessageKey{ChatID: -123, MessageID: 901})
+			must(t, err)
+			if out.DeliveryState != storage.DeliverySent || ref == nil {
+				t.Fatal("unusable time erased confirmed delivery/reference")
+			}
+			correctionMessage(h, 22, 987, 4100, "Да", nil)
+			event, err := h.r.Store.CorrectionEvent(ctx, 2)
+			must(t, err)
+			if event.SourceID != nil {
+				t.Fatal("unusable time opened implicit slot")
+			}
+			correctionMessage(h, 23, 987, 4200, "Ла", botReply(901, ""))
+			must(t, h.r.WorkCorrection(ctx))
+			snap, err := h.r.Store.EffectiveReceipt(ctx, s.ID)
+			must(t, err)
+			want := int64(0)
+			if mode == "future" {
+				want = 1
+			}
+			if snap.Revision.Overlay != want {
+				t.Fatal("explicit reply lost usable context or invented from invalid date")
+			}
+		})
 	}
 }

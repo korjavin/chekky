@@ -335,10 +335,9 @@ func (s *Store) RecordCorrectionOutput(ctx context.Context, a CorrectionOutputAt
 			return e
 		}
 		if out.Kind == "clarification" && !o.SentAt.IsZero() {
-			if o.SentAt.After(now) {
-				return corrections.ErrInvalid
-			}
-			if e = saveQuestion(ctx, tx, out.EventID, MessageKey{r.ChatID, r.MessageID}, o.SentAt, true); e != nil {
+			// Clock skew cannot erase confirmed sends. Keep the explicit
+			// question binding, but do not open a future implicit window.
+			if e = saveQuestion(ctx, tx, out.EventID, MessageKey{r.ChatID, r.MessageID}, o.SentAt, !o.SentAt.After(now)); e != nil {
 				return e
 			}
 		}

@@ -230,6 +230,9 @@ commit atomically; failed/ambiguous sends and reactions cannot create mappings.
 timestamp can create a new question slot; worker/event/receipt clocks never stand
 in for missing Telegram data. Sent question identity/context/slot commit with
 delivery success, and the durable proposal retains its complete base revision.
+An invalid timestamp skips the new context/slot but still commits sent delivery
+and reference. A timestamp ahead of the worker clock preserves explicit question
+context and sent/reference history while opening no implicit slot.
 Unresolved guidance has no source and cannot map. Missing mapping reads return
 nil. The integration's optional exact-payload legacy recovery is described below;
 it never guesses ownership from usernames, models or nested replies. Never resend
@@ -285,14 +288,17 @@ validated sealed apply decision immediately. Bare numbers still require bounded
 interpretation. Whole affirmative tokens да/ок/ага/ла/yes ignore case, surrounding
 whitespace/punctuation and confirm an existing typed proposal exactly once.
 Negation, additional words and changed instructions use normal interpretation;
-an affirmative without context stays silent and cannot invent a patch. A typed
+an affirmative without context or to a new proposal-free question stays silent
+without calling the provider and cannot invent a patch. A typed
 proposal is confirmed only if the entire current revision still matches its
 original revision and its patch resolves against current items. A changed overlay
 or machine binding fails revalidation and asks for a fresh instruction with no
 proposal; old item IDs never receive a fresh revision and intervening edits remain
 intact. Legacy context without a typed proposal gets one bounded interpretation
 of the new answer plus original request/question against the current receipt;
-only an unambiguous complete linked change may be recovered.
+only an unambiguous complete linked change may be recovered. This recovery is
+restricted to trusted `AnswerContext.Legacy=true`, derived from the stored released
+v1 outcome version; a new v2 null-proposal question is never treated as legacy.
 Without a typed baseline, storage sets trusted `AnswerContext.RecoveryUnsafe`
 after an intervening overlay or when multiple useful machine results make the
 original baseline uncertain. An affirmative then asks for a fresh instruction;

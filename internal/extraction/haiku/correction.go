@@ -192,6 +192,12 @@ func (c *Client) InterpretCorrection(ctx context.Context, input CorrectionInput)
 		var old *correctionSnapshot
 		var patch *corrections.Patch
 		stale := a.RecoveryUnsafe
+		if a.Proposal == nil && !a.Legacy && corrections.Affirmative(input.Text) {
+			// A NEW question without a candidate cannot acquire a fabricated
+			// patch from an affirmative. Recovery is strictly legacy-only.
+			d.Kind = "no_correction"
+			return finish(nil)
+		}
 		if a.Proposal == nil && a.RecoveryUnsafe && corrections.Affirmative(input.Text) {
 			// Legacy evidence has no saved full revision. Intervening overlays
 			// or multiple machine baselines cannot safely recover an old patch.
@@ -226,7 +232,8 @@ func (c *Client) InterpretCorrection(ctx context.Context, input CorrectionInput)
 			ProposedPatch         *corrections.Patch  `json:"proposed_patch"`
 			OldReceipt            *correctionSnapshot `json:"old_receipt"`
 			Stale                 bool                `json:"stale"`
-		}{a.Question, a.OriginalText, a.OriginalTime.In(berlin).Format("2006-01-02"), patch, old, stale}
+			Legacy                bool                `json:"legacy"`
+		}{a.Question, a.OriginalText, a.OriginalTime.In(berlin).Format("2006-01-02"), patch, old, stale, a.Legacy}
 	}
 	if code, ok := corrections.CategoryAlias(input.Text); ok {
 		d.Kind, d.Patch = "apply", &corrections.Patch{Category: corrections.Field{Present: true, Value: &code}}

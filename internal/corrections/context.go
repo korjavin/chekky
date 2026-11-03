@@ -21,6 +21,8 @@ type AnswerContext struct {
 	Proposal     *Proposal `json:"proposal,omitempty"`
 	// Trusted history guard for legacy recovery without an original baseline.
 	RecoveryUnsafe bool `json:"recovery_unsafe,omitempty"`
+	// True only for a durable question from the released v1 interpreter contract.
+	Legacy bool `json:"legacy,omitempty"`
 }
 
 // Affirmative accepts only a whole affirmative token with surrounding punctuation.

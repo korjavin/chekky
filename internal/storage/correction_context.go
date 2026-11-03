@@ -21,8 +21,12 @@ func saveQuestion(ctx context.Context, tx *sql.Tx, eventID int64, key MessageKey
 	if e != nil {
 		return safeLedger(ctx, e)
 	}
-	if event.SourceID == nil || key.ChatID != event.Message.ChatID || !validWorkTime(sent) || sent.Before(event.Message.Date) {
+	if event.SourceID == nil || key.ChatID != event.Message.ChatID {
 		return corrections.ErrInvalid
+	}
+	// A bad timestamp must not roll back confirmed delivery/reference history.
+	if !validWorkTime(sent) || sent.Before(event.Message.Date) {
+		return nil
 	}
 	var existing int
 	if e = tx.QueryRowContext(ctx, `SELECT count(*) FROM correction_questions WHERE event_id=?`, eventID).Scan(&existing); e != nil {
@@ -53,8 +57,9 @@ func (s *Store) CorrectionAnswerContext(ctx context.Context, eventID int64) (*co
 	var date int64
 	var raw []byte
 	e := s.db.QueryRowContext(ctx, `SELECT o.question,e.text,e.message_date,p.proposal_json,
-	 p.proposal_json IS NULL AND (EXISTS(SELECT 1 FROM correction_revisions r WHERE r.source_id=e.source_id AND r.event_id>e.id) OR (SELECT count(*) FROM receipt_results r WHERE r.source_id=e.source_id AND r.useful=1)>1)
-	 FROM correction_answers a JOIN correction_outcomes o ON o.event_id=a.question_event_id JOIN correction_events e ON e.id=o.event_id LEFT JOIN correction_proposals p ON p.event_id=e.id WHERE a.event_id=?`, eventID).Scan(&out.Question, &out.OriginalText, &date, &raw, &out.RecoveryUnsafe)
+	 p.proposal_json IS NULL AND (EXISTS(SELECT 1 FROM correction_revisions r WHERE r.source_id=e.source_id AND r.event_id>e.id) OR (SELECT count(*) FROM receipt_results r WHERE r.source_id=e.source_id AND r.useful=1)>1),
+	 o.version='haiku-correction-v1.categories-v1'
+	 FROM correction_answers a JOIN correction_outcomes o ON o.event_id=a.question_event_id JOIN correction_events e ON e.id=o.event_id LEFT JOIN correction_proposals p ON p.event_id=e.id WHERE a.event_id=?`, eventID).Scan(&out.Question, &out.OriginalText, &date, &raw, &out.RecoveryUnsafe, &out.Legacy)
 	if e == sql.ErrNoRows {
 		return nil, nil
 	}
