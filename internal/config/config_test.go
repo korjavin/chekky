@@ -1,6 +1,9 @@
 package config
 
 import (
+	"bytes"
+	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -10,7 +13,6 @@ func validEnv() map[string]string {
 	return map[string]string{
 		"CHEKKY_ALLOWED_GROUP_IDS": "-100123,-456",
 		"CHEKKY_DATA_DIR":          "/var/lib/chekky",
-		"CHEKKY_PROVIDER":          Provider,
 		"CHEKKY_MODEL":             Model,
 	}
 }
@@ -40,9 +42,8 @@ func TestInvalidConfig(t *testing.T) {
 		{"CHEKKY_ALLOWED_GROUP_IDS", "-100123,"}, {"CHEKKY_ALLOWED_GROUP_IDS", "-100123,secret-invalid-value"},
 		{"CHEKKY_ALLOWED_GROUP_IDS", "0"}, {"CHEKKY_ALLOWED_GROUP_IDS", "123"},
 		{"CHEKKY_ALLOWED_GROUP_IDS", "-9223372036854775809"}, {"CHEKKY_ALLOWED_GROUP_IDS", "-1.5"},
-		{"CHEKKY_DATA_DIR", ""}, {"CHEKKY_DATA_DIR", "relative/path"},
-		{"CHEKKY_PROVIDER", ""}, {"CHEKKY_PROVIDER", "other"},
-		{"CHEKKY_MODEL", ""}, {"CHEKKY_MODEL", "other"},
+		{"CHEKKY_DATA_DIR", "relative/path"}, {"CHEKKY_DATA_DIR", "/"},
+		{"CHEKKY_MODEL", "other"},
 		{"CHEKKY_TIMEZONE", "UTC"}, {"CHEKKY_TIMEZONE", "bad/timezone"},
 	}
 	for _, tc := range cases {
@@ -57,6 +58,25 @@ func TestInvalidConfig(t *testing.T) {
 				t.Fatal("config error echoes input")
 			}
 		})
+	}
+}
+
+func TestLaunchDefaultsAndNoSerializableCredentials(t *testing.T) {
+	env := validEnv()
+	delete(env, "CHEKKY_DATA_DIR")
+	delete(env, "CHEKKY_MODEL")
+	env["CHEKKY_ANTHROPIC_API_KEY"] = "synthetic-private"
+	env["CHEKKY_R2_SECRET_ACCESS_KEY"] = "synthetic-private"
+	c, err := Load(func(k string) string { return env[k] })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.DataDir != "/data" || c.Model != Model || c.Location.String() != "Europe/Berlin" {
+		t.Fatal("packaging defaults differ")
+	}
+	b, err := json.Marshal(c)
+	if err != nil || bytes.Contains(b, []byte("synthetic-private")) || strings.Contains(fmt.Sprintf("%#v", c), "synthetic-private") {
+		t.Fatal("credential leaked into config")
 	}
 }
 

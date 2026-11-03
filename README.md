@@ -1,14 +1,15 @@
 # chekky
 
 A private receipt-only family Telegram group bot: one Go process, SQLite and
-host-disk originals, deployed with Portainer. Planned extraction uses Cloudflare
-Workers AI Clairic for headers and Anthropic Haiku for items/categories.
+external-volume originals, deployed with Portainer. Launch extraction uses only
+Anthropic Haiku for nullable headers and accepted items/categories in one call.
 There is no public listener, domain or UI.
 
 The runtime validates config, acquires a local process lock, recovers and verifies
-originals, then long-polls Telegram and captures accepted attachments. Model calls,
-workers and Telegram replies/reactions are later delivery steps. This version
-sends no saved acknowledgment; `captured` in the inbox is a local handoff only.
+originals and pending capture, then runs one Telegram poller and independent
+bounded extraction, private R2 archival and output workers. Local durable capture
+permits ✍; useful persisted extraction permits 👍 and a short tentative Russian
+reply quoting that source. Neither means exhaustive recognition or remote backup.
 
 Build and check with Go 1.22 or later:
 
@@ -23,11 +24,24 @@ Runtime settings are environment variables, validated before storage is opened:
 | Setting | Requirement |
 | --- | --- |
 | `CHEKKY_ALLOWED_GROUP_IDS` | Required comma-separated negative int64 Telegram group IDs; empty/invalid input fails closed |
-| `CHEKKY_DATA_DIR` | Required absolute directory on a persistent local host volume; container deployments require the [approved external mount](docs/deployment.md#external-storage-gate-before-any-stack-creation) |
-| `CHEKKY_PROVIDER` | Required: `cloudflare-workers-ai` |
-| `CHEKKY_MODEL` | Required: `@cf/cloudflare/clairic` |
+| `CHEKKY_DATA_DIR` | Absolute existing accessible directory, default `/data`; container deployments require the [approved external mount](docs/deployment.md#external-storage-gate-before-any-stack-creation) |
+| `CHEKKY_MODEL` | `claude-haiku-5-5` (default and only accepted model) |
 | `CHEKKY_TIMEZONE` | `Europe/Berlin` (default and only accepted zone) |
 | `CHEKKY_TELEGRAM_BOT_TOKEN` | Required Bot API token injected through process environment; never logged or written to config files |
+| `CHEKKY_ANTHROPIC_API_KEY` | Required process environment credential for Haiku |
+| `CHEKKY_R2_ENDPOINT` | Required standard HTTPS R2 S3 account endpoint |
+| `CHEKKY_R2_BUCKET` | Required private bucket name |
+| `CHEKKY_R2_ACCESS_KEY_ID` | Required bucket-scoped S3 credential in process environment |
+| `CHEKKY_R2_SECRET_ACCESS_KEY` | Required bucket-scoped S3 secret in process environment |
+| `CHEKKY_R2_PREFIX` | Optional static namespace, without receipt or sender information |
+
+No `CHEKKY_PROVIDER` or CF-AI credential is required. Clairic remains a historical
+probe only. All settings/client construction validate before local side effects.
+Secrets are separate from printable configuration; no `.env` or secret files.
+An unavailable configured directory fails closed; the runtime never creates a
+missing volume path or falls back to another directory. Container device numbers
+do not prove a host external mount: rollout verifies the host mount, free space
+and UID permissions separately.
 
 `cmd/chekky` opens `chekky.sqlite`, applies embedded transactional migrations,
 verifies originals, prints a status line, resumes pending captures and starts
@@ -36,7 +50,7 @@ lock. Telegram 409 stops the process with a redacted operator error; check for a
 competing poller or configured webhook before restarting. Run one replica using
 one persistent data directory. A nonblocking Linux `flock` on `chekky.lock` is held
 from before opening SQLite until shutdown; leave the lock file in place. New data
-directories/files use 0700/0600 permissions. SQLite uses WAL, FULL synchronous
+subdirectories/files use 0700/0600 permissions. SQLite uses WAL, FULL synchronous
 writes, foreign keys on every connection, a five-second busy timeout and immediate
 write transactions. Migrations are checksummed and verified on reopen; changed or
 newer schemas are refused. Keep released migrations append-only.
@@ -151,8 +165,10 @@ each exhausted unsaved source emits a fixed operator recovery warning once per
 process, including when found at startup. Further polls suppress that warning;
 the next restart surfaces it again if unresolved. This also covers an interrupted
 last attempt or a last attempt stopped by auth/409 or local capture failure.
-This bead adds no retry CLI or notification implementation. Storage/integrity
-failure stops ingestion rather than acknowledging a failed save. If the allowlist
+After a capture pass settles, oversize and exhausted fetch failures get one
+durable not-saved text intent with no invented result or work job. Recovery
+suppresses stale failure notices at both candidate enumeration and the atomic
+send gate. Storage/integrity failure stops ingestion rather than acknowledging a failed save. If the allowlist
 changes, pending captures are re-gated before any new download/capture work.
 
 Synthetic HTTP fixtures follow the official [Telegram Bot API](https://core.telegram.org/bots/api)
@@ -171,19 +187,17 @@ one source. Version-keyed replay idempotence is added in its owning child.
 Package boundaries remain narrow: `config` owns non-secret settings and group
 authorization, `contracts` source/attempt types, `storage` migrations/records,
 `telegram` the client, ingress gate and capture poller, `extraction` the attempt-writer interface, and
-`jobs` reserves the later worker boundary. Later children add only their used
-schemas: .6 result/items and active result, .17 work/lease/notification state,
-.8 replay keys. No extraction queue, outbox, album sealing/generation graph,
-result activation or notification state is implemented by ingestion. .7 composes
-the storage-owned ledger at runtime; it does not add a second work schema.
+`jobs` composes extraction, archive and output with the storage-owned work ledger.
+Ingestion owns no extraction queue, album sealing/generation graph or result
+activation. Runtime creates no second work schema or migration.
 
-Header success in .6 requires valid document date, exact total and supported
-original currency; merchant is optional. Item status is separate and partial
-items never downgrade a good header. Exact money/quantities, original currency
-and result activation belong to .6. Failed attempts must preserve its prior good
-header result. Only a valid completed provider response with unusable header
-fields triggers a saved-but-unreadable reply. Provider/auth/quota/payload errors
-stay pending and operator-only; local limits have distinct truthful guidance.
+Header-only, items-only and useful partial results can produce a reply; nullable
+headers and exact amounts never get invented currency, zero or quantity defaults.
+Named-row counts describe accepted rows read, not exhaustive item counts. A valid
+completed empty result asks to resend. Provider/auth/quota/refusal/truncation
+failures stay operator-only and never blame the photo. Saved PDF and unsupported
+image/size/dimension limits get truthful saved-but-unsupported replies without
+discarding originals. No renderer, preprocessing, tiling or alternate provider runs.
 The dedicated group has no non-receipt classifier or silent discard.
 
 Stash is the credential source. Deployment will inject values through Portainer
@@ -192,14 +206,58 @@ that deployment configuration. Do not write secret files, repository values or
 `.env` files. Do not log credentials, credential-bearing Telegram URLs, receipt
 content or raw model outputs; use synthetic fixtures in git/CI. Check numeric
 group authorization before ingress work and every outgoing action. Receipt
-content goes only to owner-approved Workers AI and Anthropic extraction adapters,
-apart from required Telegram transport. Neither adapter is called by ingestion.
+content goes only to Anthropic inference, required Telegram transport and private
+R2 original archival. Submitter/profile/forward metadata stays in local SQLite.
 
-Extraction, valid ✍ stored → 👍 extracted reactions and replay are later delivery
-steps. Real-month accuracy remains a measured gate, not a synthetic-test claim.
+The extraction pipeline is `haiku-receipt-v1.original-as-is-v1.categories-v1`.
+Startup and periodic reconciliation repair source-commit-before-enqueue crashes,
+filtering unauthorized sources; actual jobs and output recheck current signed
+group authorization. Revoked jobs park. Each operation has a 100-second outer
+deadline (R2's whole PUT+GET included), shorter than its three-minute claim lease.
+There is one extraction and one archive worker, so an outage/slow call cannot
+block the other kind or capture. Bounded backoff allows five automatic attempts;
+auth/config/evidence conflicts park with content-free recovery job IDs.
+
+Extraction reserves a claim-bound attempt before inference and persists returned
+raw evidence even during cancellation using a five-second cleanup deadline.
+After restart, same-job/version terminal evidence completes without another
+model call; orphan starts get a new claim-bound key. Failed later attempts never
+erase earlier useful results or re-present those results as new extraction.
+Archive calls the shared prefix-aware `R2.Key`, commits `PrepareArchive` before
+upload, and completes only on a fresh verified source/hash/size/key/time receipt.
+PUT success, ETag or timeout never establishes backup; reclaimed work verifies
+again. Pending/parked uploads remain visible and all local originals are retained.
+
+Stop the bot before explicit operator recovery. With the same approved process
+environment and data volume, run `chekky -recover-job <job-ID>`, then restart
+normally. It uses `Store.RecoverJob`, obtains the same exclusive lock, reschedules
+one parked job and exits without polling or network calls. Repair authorization,
+credentials/configuration or evidence first. This does not reset capture fetch
+budgets or reopen attempted text.
+
+Output persists immutable serialized actions before dispatch, then commits
+`MarkAttempted` before any `getChat` or send request. TEXT is suppressed once
+attempted, including preflight 429/failure and ambiguous delivery. A notice may
+be missing after a crash or failed preflight; the runtime accepts this limitation
+to avoid spam. Telegram delivery is not exactly once. Idempotent reaction SETs
+retry with future due times and fresh attempt tokens. Sender checks current
+group type/available reactions and authorization before each network call.
+Unavailable emoji never causes success fallback text.
+
+Album documents receive independent quoted replies. Aggregate reactions include
+all known persisted members, including pending/failed members. Every changed
+canonical member/result state persists ordered clears on stored members before
+recomputing after two quiet seconds; restart preserves clear dependencies, and
+obsolete queued reactions are rejected before network dispatch. There is no
+final-album guarantee. Output never blocks capture, extraction or archival.
+
+Synthetic SQLite/fake-service tests cover recovery, partial/empty/unsupported
+mapping, current authorization, independent progress and attempted-text suppression.
+They establish neither production storage/R2 readiness nor receipt accuracy.
+Replay, analytics, tuning, accuracy gates and automatic local pruning remain deferred.
 
 Portainer packaging artifacts and host-local backup/restore guidance are present
-in the [deployment runbook](docs/deployment.md). Launch runtime alignment remains
-pending under ck-00h.7; actual deployment and restart/R2/restore verification
+in the [deployment runbook](docs/deployment.md). Actual deployment and restart/R2/restore verification
 remain pending under ck-00h.15.
-Host-local storage does not protect against host loss; off-host storage is deferred.
+Private R2 protects verified originals; it is not a SQLite backup. No deployment
+or live Telegram/Haiku/R2 call is performed by this integration's tests.

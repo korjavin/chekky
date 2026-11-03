@@ -6,15 +6,54 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/korjavin/chekky/internal/archive"
+	"github.com/korjavin/chekky/internal/config"
 	"github.com/korjavin/chekky/internal/contracts"
+	"github.com/korjavin/chekky/internal/extraction/haiku"
+	"github.com/korjavin/chekky/internal/jobs"
+	"github.com/korjavin/chekky/internal/notifications"
 	"github.com/korjavin/chekky/internal/storage"
 	"github.com/korjavin/chekky/internal/telegram"
 )
+
+// All startup seams use synthetic adapters. No test can reach a live service.
+type denyTransport struct{}
+
+func (denyTransport) RoundTrip(*http.Request) (*http.Response, error) {
+	return nil, errors.New("synthetic outage")
+}
+
+type startupArchive struct{}
+
+func (startupArchive) Key(contracts.Source) (string, error) {
+	return "", &archive.Error{Kind: archive.Configuration}
+}
+func (startupArchive) Archive(context.Context, contracts.Source, io.ReaderAt) (archive.Receipt, error) {
+	panic("unexpected archive")
+}
+
+type startupSender struct{}
+
+func (startupSender) Send(context.Context, notifications.Action, telegram.Gate) telegram.OutputOutcome {
+	return telegram.OutputOutcome{Status: telegram.OutputRejected}
+}
+func runWithAPI(ctx context.Context, getenv func(string) string, out io.Writer, newAPI func(string) telegram.API) error {
+	return runWithServices(ctx, getenv, out, func(getenv func(string) string) (services, error) {
+		token, err := config.TelegramToken(getenv)
+		if err != nil {
+			return services{}, err
+		}
+		extractor, err := haiku.New(haiku.Options{APIKey: "synthetic", Transport: denyTransport{}})
+		return services{newAPI(token), extractor, startupArchive{}, startupSender{}}, err
+	})
+}
 
 func TestInvalidAllowlistExitsBeforeIO(t *testing.T) {
 	for _, groups := range []string{"", "123", "-123,broken"} {
@@ -26,10 +65,8 @@ func TestInvalidAllowlistExitsBeforeIO(t *testing.T) {
 					return groups
 				case "CHEKKY_DATA_DIR":
 					return dataDir
-				case "CHEKKY_PROVIDER":
-					return "cloudflare-workers-ai"
 				case "CHEKKY_MODEL":
-					return "@cf/cloudflare/clairic"
+					return "claude-haiku-5-5"
 				default:
 					return ""
 				}
@@ -44,9 +81,13 @@ func TestInvalidAllowlistExitsBeforeIO(t *testing.T) {
 	}
 }
 
-type startupAPI struct{ cancel context.CancelFunc }
+type startupAPI struct {
+	cancel  context.CancelFunc
+	started *bool
+}
 
 func (a startupAPI) Updates(ctx context.Context, _ int64) ([]telegram.Update, error) {
+	*a.started = true
 	a.cancel()
 	return nil, ctx.Err()
 }
@@ -62,10 +103,8 @@ func TestStartupVerifiesOriginalsBeforeReady(t *testing.T) {
 			return "-100123"
 		case "CHEKKY_DATA_DIR":
 			return dir
-		case "CHEKKY_PROVIDER":
-			return "cloudflare-workers-ai"
 		case "CHEKKY_MODEL":
-			return "@cf/cloudflare/clairic"
+			return "claude-haiku-5-5"
 		case "CHEKKY_TELEGRAM_BOT_TOKEN":
 			return "123:synthetic-token"
 		}
@@ -94,7 +133,7 @@ func TestStartupVerifiesOriginalsBeforeReady(t *testing.T) {
 	runCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	started := false
-	newAPI := func(string) telegram.API { started = true; return startupAPI{cancel} }
+	newAPI := func(string) telegram.API { return startupAPI{cancel, &started} }
 	if err := runWithAPI(runCtx, getenv, &out, newAPI); err != nil || out.Len() == 0 || !started {
 		t.Fatalf("valid originals blocked startup: %v", err)
 	}
@@ -117,10 +156,8 @@ func TestInvalidTokenBeforeLocalIO(t *testing.T) {
 			return "-123"
 		case "CHEKKY_DATA_DIR":
 			return dir
-		case "CHEKKY_PROVIDER":
-			return "cloudflare-workers-ai"
 		case "CHEKKY_MODEL":
-			return "@cf/cloudflare/clairic"
+			return "claude-haiku-5-5"
 		}
 		return ""
 	}, io.Discard)
@@ -174,10 +211,8 @@ func TestTelegramConflictReturnsOperatorErrorAndReleasesLock(t *testing.T) {
 			return "-123"
 		case "CHEKKY_DATA_DIR":
 			return dir
-		case "CHEKKY_PROVIDER":
-			return "cloudflare-workers-ai"
 		case "CHEKKY_MODEL":
-			return "@cf/cloudflare/clairic"
+			return "claude-haiku-5-5"
 		case "CHEKKY_TELEGRAM_BOT_TOKEN":
 			return "123:synthetic"
 		}
@@ -230,10 +265,8 @@ func TestShutdownDuringCursorOrCaptureExitsCleanly(t *testing.T) {
 					return "-123"
 				case "CHEKKY_DATA_DIR":
 					return dir
-				case "CHEKKY_PROVIDER":
-					return "cloudflare-workers-ai"
 				case "CHEKKY_MODEL":
-					return "@cf/cloudflare/clairic"
+					return "claude-haiku-5-5"
 				case "CHEKKY_TELEGRAM_BOT_TOKEN":
 					return "123:synthetic"
 				}
@@ -259,4 +292,105 @@ func TestShutdownDuringCursorOrCaptureExitsCleanly(t *testing.T) {
 			}
 		})
 	}
+}
+
+func packagingEnv(dir string) map[string]string {
+	return map[string]string{
+		"CHEKKY_ALLOWED_GROUP_IDS": "-123", "CHEKKY_DATA_DIR": dir,
+		"CHEKKY_TELEGRAM_BOT_TOKEN": "123:synthetic", "CHEKKY_MODEL": "claude-haiku-5-5",
+		"CHEKKY_TIMEZONE": "Europe/Berlin", "CHEKKY_ANTHROPIC_API_KEY": "synthetic-anthropic",
+		"CHEKKY_R2_ENDPOINT": "https://0123456789abcdef0123456789abcdef.r2.cloudflarestorage.com",
+		"CHEKKY_R2_BUCKET":   "synthetic-private", "CHEKKY_R2_ACCESS_KEY_ID": "synthetic-access", "CHEKKY_R2_SECRET_ACCESS_KEY": "synthetic-secret",
+	}
+}
+
+func TestPackagingInterfaceAndCredentialsValidateBeforeIO(t *testing.T) {
+	for _, key := range []string{"CHEKKY_TELEGRAM_BOT_TOKEN", "CHEKKY_ANTHROPIC_API_KEY", "CHEKKY_R2_ENDPOINT", "CHEKKY_R2_BUCKET", "CHEKKY_R2_ACCESS_KEY_ID", "CHEKKY_R2_SECRET_ACCESS_KEY"} {
+		t.Run(key, func(t *testing.T) {
+			dir := filepath.Join(t.TempDir(), "absent")
+			env := packagingEnv(dir)
+			env[key] = ""
+			err := run(context.Background(), func(k string) string { return env[k] }, io.Discard)
+			if err == nil || strings.Contains(err.Error(), "synthetic-secret") || strings.Contains(err.Error(), "synthetic-anthropic") {
+				t.Fatal("invalid secret configuration accepted/exposed")
+			}
+			if _, err := os.Stat(dir); !os.IsNotExist(err) {
+				t.Fatal("filesystem touched before validation")
+			}
+		})
+	}
+	env := packagingEnv(t.TempDir())
+	if _, err := productionServices(func(k string) string { return env[k] }); err != nil {
+		t.Fatal("packaging interface requires obsolete CF-AI/provider config")
+	}
+}
+
+func TestMissingOrInaccessibleDataDirectoryFailsClosed(t *testing.T) {
+	root := t.TempDir()
+	file := filepath.Join(root, "file")
+	if err := os.WriteFile(file, []byte("synthetic"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, dir := range []string{filepath.Join(root, "missing"), file, filepath.Join(file, "nested")} {
+		env := packagingEnv(dir)
+		err := runWithAPI(context.Background(), func(k string) string { return env[k] }, io.Discard, func(string) telegram.API { return conflictAPI{} })
+		if err == nil {
+			t.Fatal("unusable data path accepted")
+		}
+	}
+	if _, err := os.Stat(filepath.Join(root, "missing")); !os.IsNotExist(err) {
+		t.Fatal("missing volume directory auto-created")
+	}
+}
+
+func TestExplicitRecoveryUsesLedgerAndExitsBeforePolling(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	db, err := storage.Open(ctx, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	blobs, err := storage.NewBlobStore(dir, db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data := []byte("synthetic")
+	s, err := blobs.Capture(ctx, contracts.Source{Key: contracts.SourceKey{ChatID: -123, MessageID: 1}, FileID: "synthetic", FileUniqueID: "synthetic", Kind: "photo", ReceivedAt: time.Now()}, bytes.NewReader(data), storage.BlobCheck{Size: int64(len(data))})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.EnsureSourceWork(ctx, s.ID, jobs.ExtractionVersion); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	c, err := db.ClaimDue(ctx, now, now.Add(time.Minute), []storage.JobKind{storage.ArchiveJob})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.ParkJob(ctx, *c, storage.ReasonAuth, now); err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+	env := packagingEnv(dir)
+	if err := runMode(ctx, func(k string) string { return env[k] }, io.Discard, func(func(string) string) (services, error) { return services{api: capturePanicAPI{}}, nil }, c.Job.ID); err != nil {
+		t.Fatal(err)
+	}
+	db, err = storage.Open(ctx, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	j, err := db.Job(ctx, c.Job.ID)
+	if err != nil || j.State != storage.JobRetry || j.Reason != storage.ReasonOperatorRecovery {
+		t.Fatal("recovery did not use durable job API")
+	}
+}
+
+type capturePanicAPI struct{}
+
+func (capturePanicAPI) Updates(context.Context, int64) ([]telegram.Update, error) {
+	panic("recovery polled")
+}
+func (capturePanicAPI) Original(context.Context, string, string, *int64) ([]byte, error) {
+	panic("recovery fetched")
 }

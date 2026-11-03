@@ -10,8 +10,7 @@ import (
 	_ "time/tzdata"
 )
 
-const Provider = "cloudflare-workers-ai"
-const Model = "@cf/cloudflare/clairic"
+const Model = "claude-haiku-5-5"
 
 // Config deliberately contains no credentials. Later transports read secrets
 // from process env; stash is their source and Portainer stack.Env is the approved
@@ -19,7 +18,6 @@ const Model = "@cf/cloudflare/clairic"
 type Config struct {
 	AllowedGroups map[int64]struct{}
 	DataDir       string
-	Provider      string
 	Model         string
 	Location      *time.Location
 }
@@ -57,13 +55,22 @@ func Load(getenv func(string) string) (Config, error) {
 		c.AllowedGroups[id] = struct{}{}
 	}
 	c.DataDir = getenv("CHEKKY_DATA_DIR")
+	if c.DataDir == "" {
+		c.DataDir = "/data"
+	}
 	if !filepath.IsAbs(c.DataDir) || strings.ContainsRune(c.DataDir, 0) {
 		return Config{}, errors.New("CHEKKY_DATA_DIR must be an absolute directory path")
 	}
 	c.DataDir = filepath.Clean(c.DataDir)
-	c.Provider, c.Model = getenv("CHEKKY_PROVIDER"), getenv("CHEKKY_MODEL")
-	if c.Provider != Provider || c.Model != Model {
-		return Config{}, errors.New("CHEKKY_PROVIDER and CHEKKY_MODEL must select the approved Workers AI Clairic model")
+	if c.DataDir == string(filepath.Separator) {
+		return Config{}, errors.New("CHEKKY_DATA_DIR must be a dedicated existing directory")
+	}
+	c.Model = getenv("CHEKKY_MODEL")
+	if c.Model == "" {
+		c.Model = Model
+	}
+	if c.Model != Model {
+		return Config{}, errors.New("CHEKKY_MODEL must select claude-haiku-5-5")
 	}
 	zone := getenv("CHEKKY_TIMEZONE")
 	if zone == "" {
