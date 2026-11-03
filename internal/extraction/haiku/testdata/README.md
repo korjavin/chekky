@@ -12,3 +12,12 @@ by the primary [Messages reference](https://platform.claude.com/docs/en/api/http
 and [structured output guide](https://platform.claude.com/docs/en/build-with-claude/structured-outputs).
 Tests derive truncation/refusal and malformed response cases from this shape;
 no private evidence or credential is needed by CI or reviewers.
+
+## Full receipt extension
+
+`receipt-synthetic.json` is constructed synthetic test data in the same envelope
+shape as the captured item-only response. It is not a live provider capture and
+contains no private receipt. The `smoke/` harness makes exactly one explicitly
+invoked call on the first original from the existing authorized, hash-pinned
+manifest; it does not run under `go test ./...`. Run its offline provenance
+checks explicitly with `go test ./internal/extraction/haiku/testdata/smoke`.
