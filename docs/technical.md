@@ -310,7 +310,7 @@ derived Berlin date. Neither is selected by the model.
 | Checked decision | Consumer action in .3 |
 | --- | --- |
 | `Kind="apply"`, nonnil `Patch`, empty `Question`, nil `Failure` | Pass `decision.Revision` and `*decision.Patch` together to `Store.ApplyCorrection`; never replace that token with a fresh read. A revision conflict requires bounded reinterpretation. |
-| `Kind="clarify"`, nil `Patch`, optional `Proposal` | Use `FinishCorrectionProposal`: one plain Russian question, at most512 UTF-8 bytes, one final `?`, no links/formatting/controls or non-Russian letters. A nonnull provider patch becomes a detached validated proposal bound to the original full snapshot/revision. It is stored atomically with the question and never applied before confirmation. |
+| `Kind="clarify"`, nil `Patch`, optional `Proposal` | Use `FinishCorrectionProposal`: one plain Russian question, at most512 UTF-8 bytes, one final `?`, no links/formatting/controls or English prose/taxonomy codes. Exact receipt/human-data name tokens and uppercase currency codes may appear as data in Russian wording. A nonnull provider patch becomes a detached validated proposal bound to the original full snapshot/revision. It is stored atomically with the question and never applied before confirmation. |
 | `Kind="no_correction"`, nil `Patch`, empty question | Finish `no_correction`; send nothing. |
 | `Kind="error"`, nil patch, empty question, nonnil `Failure` and returned error | Operator-only handling; use the existing bounded retry policy, never turn provider/validation failure into a user correction error or clarification. |
 
@@ -397,8 +397,9 @@ question outcome. It links only a new explicit answer, never opens an implicit
 slot, resets old events or rewrites old raw evidence. Missing/ambiguous matches
 cannot supply a proposal. New answers use bounded interpretation of the linked
 original request/question. Raw taxonomy suffixes in legacy evidence remain private;
-new questions reject non-Russian letters rather than stripping text and changing
-proposal semantics. Questions and confirmations use Russian category labels.
+new questions reject taxonomy codes and English prose while preserving exact
+receipt names/currency data, rather than stripping text and changing proposal
+semantics. Questions and confirmations use Russian category labels.
 
 `Runtime.WorkCorrection` runs as one bounded consumer beside extraction/archive/
 output, with a three-minute lease and 100-second operation deadline. It uses

@@ -257,7 +257,11 @@ func (c *Client) InterpretCorrection(ctx context.Context, input CorrectionInput)
 	if failure != nil {
 		return finish(failure)
 	}
-	kind, question, patch, err := parseCorrection(text, snapshot.Items)
+	questionData := input.Text
+	if input.Context != nil {
+		questionData += " " + input.Context.OriginalText
+	}
+	kind, question, patch, err := parseCorrection(text, snapshot, questionData)
 	if err != nil {
 		return finish(&Failure{Code: "correction_contract"})
 	}

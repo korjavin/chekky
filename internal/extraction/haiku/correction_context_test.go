@@ -48,11 +48,30 @@ func TestCorrectionProposalSealedAndPreservesClears(t *testing.T) {
 }
 
 func TestCorrectionQuestionRejectsTaxonomyAndNonRussianText(t *testing.T) {
-	for _, q := range []string{"Изменить категорию на одежду (clothing)?", "Change category?", "Указать EUR?", "Изменить категорию на clothing?"} {
+	for _, q := range []string{"Изменить категорию на одежду (clothing)?", "Change category?", "Изменить category?", "Изменить категорию на clothing?"} {
 		t.Run(q, func(t *testing.T) {
 			r, err := clientFor(t, response(mustCorrectionJSON(map[string]any{"kind": "clarify", "question": q, "patch": nil}), "end_turn"), 200).InterpretCorrection(context.Background(), correctionInput())
 			if err == nil || checkedCorrection(t, r).Kind != "error" {
 				t.Fatal("question semantics silently stripped or exposed")
+			}
+		})
+	}
+}
+
+func TestCorrectionRussianQuestionPreservesReceiptDataAndCurrency(t *testing.T) {
+	for _, question := range []string{"Какую позицию изменить: Milch или Brot?", "Указать EUR?", "Магазин Synthetik Markt?"} {
+		t.Run(question, func(t *testing.T) {
+			in := correctionInput()
+			in.Snapshot.Merchant = cp("Synthetik Markt")
+			in.Snapshot.Items[0].Name = cp("Milch")
+			in.Snapshot.Items[1].Name = cp("Brot")
+			r, err := clientFor(t, response(mustCorrectionJSON(map[string]any{"kind": "clarify", "question": question, "patch": nil}), "end_turn"), 200).InterpretCorrection(context.Background(), in)
+			if err != nil {
+				t.Fatal(err)
+			}
+			d := checkedCorrection(t, r)
+			if d.Kind != "clarify" || d.Question != question {
+				t.Fatal("Russian question lost data meaning")
 			}
 		})
 	}

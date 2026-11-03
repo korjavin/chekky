@@ -368,3 +368,25 @@ func TestCorrectionTraceQuestionAt161540AnswerAt162557RemainsExpired(t *testing.
 		t.Fatal("trace617s was silently widened")
 	}
 }
+
+func TestCorrectionRussianQuestionQuotesReceiptNameThroughOutput(t *testing.T) {
+	h, s := followthroughReceipt(t)
+	ctx := context.Background()
+	snapshot, err := h.r.Store.EffectiveReceipt(ctx, s.ID)
+	must(t, err)
+	question := fmt.Sprintf("Какую позицию изменить: %s?", *snapshot.Items[0].Name)
+	interpreter(h, func(*http.Request) (*http.Response, error) {
+		return response(200, correctionJSON("clarify", question, nil)), nil
+	})
+	correctionMessage(h, 21, 987, 1000, "Исправь позицию", botReply(900, ""))
+	must(t, h.r.WorkCorrection(ctx))
+	var sent string
+	h.r.Sender = senderFunc(func(_ context.Context, a notifications.Action, _ telegram.Gate) telegram.OutputOutcome {
+		sent = a.Text
+		return telegram.OutputOutcome{Status: telegram.OutputSent, MessageID: 901, SentAt: time.Unix(1793651000, 0)}
+	})
+	must(t, h.r.DeliverCorrections(ctx))
+	if sent != question {
+		t.Fatal("Russian receipt-name question failed silently or changed meaning", sent)
+	}
+}
