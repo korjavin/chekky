@@ -78,6 +78,20 @@ image ID and pushed registry digest privately. Image publication/registry choice
 belongs to rollout; no registry availability is assumed here. Reinspect user,
 architecture, entrypoint, absence of ports and image contents for that image.
 
+**Before publishing each launch image**, run tests and vet on that same reviewed
+commit using the exact pinned compiler below. Root CI currently selects Go 1.22
+from `go.mod`; passing that CI alone does not test the shipped Go 1.27.3 binary.
+Run these on the build machine from the clean checkout root (no credentials).
+The source mount is read-only; module/build caches live only in each disposable
+builder container. Both commands must pass before publication, also after .7 or
+other runtime changes. Updating root CI is owned separately.
+
+```sh
+CHEKKY_BUILD_IMAGE='docker.io/library/golang:1.27.3-bookworm@sha256:e482b31b5d30c31f9e495f4b8cbdf41429b2d74955dfbcd9c0a904483d738390'
+docker run --rm --platform linux/amd64 --mount "type=bind,source=$PWD,target=/src,readonly" --workdir /src --env GOTOOLCHAIN=local --env GOFLAGS=-mod=readonly "$CHEKKY_BUILD_IMAGE" go test ./...
+docker run --rm --platform linux/amd64 --mount "type=bind,source=$PWD,target=/src,readonly" --workdir /src --env GOTOOLCHAIN=local --env GOFLAGS=-mod=readonly "$CHEKKY_BUILD_IMAGE" go vet ./...
+```
+
 Local packaging verification at the base above passed: Docker amd64 build,
 image/export inspection (CA bundle, Berlin zoneinfo, numeric UID and no shell or
 build tools), Compose rendering with synthetic values, and rejection of missing
@@ -182,8 +196,10 @@ live SQLite main file or back up DB and originals at different points while
 ingestion runs. Keep an immutable copy of the pre-upgrade image digest with the
 snapshot; an older binary may reject newer migrations.
 
-Choose an approved separate backup destination with enough capacity; do not
-consume the remaining root disk. For example, after setting the explicit
+Choose an approved separate **fresh empty** backup destination with enough
+capacity; never reuse a snapshot directory, where stale WAL/SHM files could
+invalidate the new copy. Do not consume the remaining root disk. For example,
+after setting the explicit
 existing destination `CHEKKY_BACKUP_DIR` and confirming service stop:
 
 ```sh
