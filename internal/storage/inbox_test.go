@@ -19,7 +19,7 @@ func TestInboxCursorAtomicRestartAndProvenanceConflict(t *testing.T) {
 	if _, err := s.db.Exec(`CREATE TRIGGER reject_cursor BEFORE UPDATE ON telegram_cursor BEGIN SELECT RAISE(ABORT, 'injected cursor failure'); END`); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.AcceptTelegram(ctx, 0, 102, &source, "supergroup", ptr(int64(17))); err == nil {
+	if err := s.AcceptTelegram(ctx, 0, 102, &source, "supergroup", ptr(int64(17)), nil); err == nil {
 		t.Fatal("failed transaction accepted")
 	}
 	sources, err := s.Sources(ctx)
@@ -33,7 +33,7 @@ func TestInboxCursorAtomicRestartAndProvenanceConflict(t *testing.T) {
 	if _, err := s.db.Exec(`DROP TRIGGER reject_cursor`); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.AcceptTelegram(ctx, 0, 102, &source, "supergroup", ptr(int64(17))); err != nil {
+	if err := s.AcceptTelegram(ctx, 0, 102, &source, "supergroup", ptr(int64(17)), nil); err != nil {
 		t.Fatal(err)
 	}
 	s.Close()
@@ -45,7 +45,7 @@ func TestInboxCursorAtomicRestartAndProvenanceConflict(t *testing.T) {
 	if err != nil || len(sources) != 1 || sources[0].Status != "pending" {
 		t.Fatal("pending intent missing after restart")
 	}
-	if err := s.AcceptTelegram(ctx, 102, 102, &source, "supergroup", ptr(int64(17))); err != nil {
+	if err := s.AcceptTelegram(ctx, 102, 102, &source, "supergroup", ptr(int64(17)), nil); err != nil {
 		t.Fatal(err)
 	}
 	inbox, err = s.TelegramInbox(ctx)
@@ -56,13 +56,13 @@ func TestInboxCursorAtomicRestartAndProvenanceConflict(t *testing.T) {
 		t.Fatal("unstored source marked captured")
 	}
 	source.FileID = "edited-source"
-	if err := s.AcceptTelegram(ctx, 102, 103, &source, "supergroup", ptr(int64(17))); err == nil {
+	if err := s.AcceptTelegram(ctx, 102, 103, &source, "supergroup", ptr(int64(17)), nil); err == nil {
 		t.Fatal("provenance changed")
 	}
 	if offset, _ := s.TelegramOffset(ctx); offset != 102 {
 		t.Fatal("cursor advanced without source intent")
 	}
-	if err := s.AcceptTelegram(ctx, 0, 104, nil, "", nil); err == nil {
+	if err := s.AcceptTelegram(ctx, 0, 104, nil, "", nil, nil); err == nil {
 		t.Fatal("stale poller overwrote cursor")
 	}
 }
@@ -116,7 +116,7 @@ func TestMigration001DatabaseAndCaptureJournalRemainCompatible(t *testing.T) {
 		t.Fatal("new cursor missing")
 	}
 	var count int
-	if err := s.db.QueryRow(`SELECT count(*) FROM schema_migrations`).Scan(&count); err != nil || count != 3 {
-		t.Fatal("migration003 not applied")
+	if err := s.db.QueryRow(`SELECT count(*) FROM schema_migrations`).Scan(&count); err != nil || count != 4 {
+		t.Fatal("migration004 not applied")
 	}
 }

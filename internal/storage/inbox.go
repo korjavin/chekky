@@ -33,11 +33,13 @@ func (s *Store) TelegramOffset(ctx context.Context) (int64, error) {
 }
 
 // AcceptTelegram atomically commits pending source/inbox intent BEFORE a later
-// getUpdates can confirm the offset. A nil source advances past ignored input
+// getUpdates can confirm the offset. Metadata is captured for NEW sources only;
+// nil metadata explicitly captures unknown. Historical rows are never backfilled.
+// A nil source advances past ignored input
 // without retaining that input. The caller must check chat ID AND chat type.
 // expectedOffset detects accidental concurrent pollers in this process; the
 // runtime's local lock and Telegram 409 are the cross-process guards.
-func (s *Store) AcceptTelegram(ctx context.Context, expectedOffset, nextOffset int64, source *contracts.Source, chatType string, size *int64) error {
+func (s *Store) AcceptTelegram(ctx context.Context, expectedOffset, nextOffset int64, source *contracts.Source, chatType string, size *int64, metadata *contracts.SourceMetadata) error {
 	if nextOffset < 0 || expectedOffset < 0 {
 		return fmt.Errorf("invalid Telegram offset")
 	}
@@ -54,6 +56,10 @@ func (s *Store) AcceptTelegram(ctx context.Context, expectedOffset, nextOffset i
 		return fmt.Errorf("Telegram cursor changed concurrently")
 	}
 	if source != nil {
+		m := contracts.CaptureSourceMetadata(nil, nil, nil)
+		if metadata != nil {
+			m = *metadata
+		}
 		if (chatType != "group" && chatType != "supergroup") || source.Key.ChatID >= 0 {
 			return fmt.Errorf("inbox requires group intent")
 		}
@@ -63,11 +69,23 @@ func (s *Store) AcceptTelegram(ctx context.Context, expectedOffset, nextOffset i
 			pending := *source
 			pending.Status, pending.SHA256, pending.BlobPath, pending.ByteSize = "pending", nil, nil, nil
 			id, err = insertSource(ctx, tx, pending)
+			if err == nil {
+				err = insertSourceMetadata(ctx, tx, id, m)
+			}
 		} else if err == nil {
 			var existing contracts.Source
 			existing, err = readSource(ctx, tx, id)
 			if err == nil && !sameProvenance(existing, *source) {
 				return ErrTelegramIntentConflict
+			}
+			if err == nil {
+				original, metadataErr := readSourceMetadata(ctx, tx, id)
+				if metadataErr != nil && metadataErr != sql.ErrNoRows {
+					return metadataErr
+				}
+				if metadataErr == nil && !sameMetadataIdentity(original, m) {
+					return ErrTelegramIntentConflict
+				}
 			}
 		}
 		if err != nil {

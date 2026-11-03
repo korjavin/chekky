@@ -29,6 +29,7 @@ func (i *Ingress) Accept(ctx context.Context, offset int64, update Update) error
 	}
 	m := update.Message
 	var source *contracts.Source
+	var metadata *contracts.SourceMetadata
 	var size *int64
 	var chatType string
 	if m != nil && allowed(i.Gate, m.Chat.ID, m.Chat.Type) {
@@ -51,9 +52,11 @@ func (i *Ingress) Accept(ctx context.Context, offset int64, update Update) error
 				source.MIMEType = &mime
 			}
 			size, chatType = attachment.FileSize, m.Chat.Type
+			snapshot := contracts.CaptureSourceMetadata(m.From, m.SenderChat, m.ForwardOrigin)
+			metadata = &snapshot
 		}
 	}
-	return i.Store.AcceptTelegram(ctx, offset, update.UpdateID+1, source, chatType, size)
+	return i.Store.AcceptTelegram(ctx, offset, update.UpdateID+1, source, chatType, size, metadata)
 }
 
 func selectAttachment(m *Message) (*Attachment, string) {
