@@ -316,11 +316,12 @@ when an amount exists. Provider diagnostics must never become bad-photo replies.
 
 ### Durable storage, migration 003
 
-`003_receipt_results.sql` follows immutable 001/002; .7's archive/job/output
-migration follows at **004**. No source fields or original pending capture
-journal fingerprints change. Legacy `attempts` remain untouched. A conflict
-between legacy reference dates and original received Berlin date blocks a new
-receipt attempt rather than rewriting historical data.
+`003_receipt_results.sql` follows immutable 001/002. The current ledger assigns
+source metadata **004** to .16 and durable work/archive/notification ledger
+**005** to .17; .7 runtime integration owns no migration. No source fields or
+original pending capture journal fingerprints change. Legacy `attempts` remain
+untouched. A conflict between legacy reference dates and original received Berlin
+date blocks a new receipt attempt rather than rewriting historical data.
 
 `receipt_attempts` is an append-only start journal, unique on source/idempotence
 key. A key is 1–128 ASCII letters/digits/`.`/`_`/`:`/`-`. Reusing it returns the

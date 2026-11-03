@@ -29,9 +29,10 @@ func TestOriginalReceiptInput(t *testing.T) {
 	if _, e = OriginalReceiptInput(s, data); e == nil {
 		t.Fatal("changed original accepted")
 	}
+	data[0] ^= 1 // Restore matching bytes so this case isolates the status guard.
 	s.Status = "pending"
-	if _, e = OriginalReceiptInput(s, data); e == nil {
-		t.Fatal("pending original accepted")
+	if _, e = OriginalReceiptInput(s, data); e == nil || e.Error() != "stored_original_required" {
+		t.Fatalf("pending original must require stored status: %v", e)
 	}
 }
 
