@@ -236,6 +236,18 @@ func TestWorkCaptureFailureRecoverySuppressesStaleNotSavedText(t *testing.T) {
 			if due, e := s.DueNotifications(ctx, workNow, 1); e != nil || len(due) != 0 {
 				t.Fatal("stale failure occupies bounded due set", due, e)
 			}
+			validSource := sourceFixture()
+			validSource.Key.MessageID = 2
+			validID := recordSource(t, s, validSource)
+			valid, e := s.EnsureNotification(ctx, NotificationIntent{StableKey: "valid-after-stale", SourceID: validID, ChatID: validSource.Key.ChatID, MessageID: validSource.Key.MessageID, Kind: TextNotification, Payload: []byte("synthetic saved text")})
+			if e != nil {
+				t.Fatal(e)
+			}
+			for round := 0; round < 3; round++ {
+				if due, e := s.DueNotifications(ctx, workNow, 1); e != nil || len(due) != 1 || due[0].ID != valid.ID {
+					t.Fatal("stale failure starves valid notice", due, e)
+				}
+			}
 			saved, e := s.Notification(ctx, n.ID)
 			if e != nil || saved.State != DeliveryPending || saved.Attempts != 0 || saved.Token != "" {
 				t.Fatal("recheck mutated intent", saved, e)
