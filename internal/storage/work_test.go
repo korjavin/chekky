@@ -81,7 +81,7 @@ func TestWorkUpgrade004ReconcileGapAndPreserveEvidence(t *testing.T) {
 	old.Close() // Source committed without enqueue, including a historical source.
 	s := openTest(t, dir)
 	var versions string
-	if e = s.db.QueryRow(`SELECT group_concat(version,',') FROM (SELECT version FROM schema_migrations ORDER BY version)`).Scan(&versions); e != nil || versions != "1,2,3,4,5" {
+	if e = s.db.QueryRow(`SELECT group_concat(version,',') FROM (SELECT version FROM schema_migrations ORDER BY version)`).Scan(&versions); e != nil || versions != "1,2,3,4,5,6" {
 		t.Fatal(versions, e)
 	}
 	for i := 0; i < 2; i++ {

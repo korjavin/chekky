@@ -249,7 +249,7 @@ func TestMigration003UpgradeHistoricalRedeliveryAndJournalRecovery(t *testing.T)
 		}
 	}
 	var versions string
-	if err := s.db.QueryRow(`SELECT group_concat(version, ',') FROM (SELECT version FROM schema_migrations ORDER BY version)`).Scan(&versions); err != nil || versions != "1,2,3,4,5" {
+	if err := s.db.QueryRow(`SELECT group_concat(version, ',') FROM (SELECT version FROM schema_migrations ORDER BY version)`).Scan(&versions); err != nil || versions != "1,2,3,4,5,6" {
 		t.Fatal("migration ledger wrong", versions, err)
 	}
 	// A NEW capture after upgrade must have a row, even without sender fields.

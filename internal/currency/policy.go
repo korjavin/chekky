@@ -6,8 +6,9 @@ import "regexp"
 type Provenance string
 
 const (
-	Extracted Provenance = "extracted"
-	Defaulted Provenance = "defaulted"
+	Extracted    Provenance = "extracted"
+	Defaulted    Provenance = "defaulted"
+	UserSelected Provenance = "user_selected"
 )
 
 type Effective struct {

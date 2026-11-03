@@ -84,6 +84,9 @@ type DeliveryOutcome struct {
 	State  DeliveryState
 	Reason DeliveryReason
 	NextAt time.Time
+	// Optional actual Telegram send result; never fill for failed/ambiguous
+	// sends or reactions. Old callers without a sent ID remain unchanged.
+	SentReference *SentReference
 }
 
 const notificationColumns = `id,stable_key,source_id,result_attempt_id,chat_id,message_id,kind,payload,capture_failure,state,attempts,token,attempted_at,next_at,reason`
@@ -333,5 +336,28 @@ func (s *Store) RecordOutcome(ctx context.Context, a DeliveryAttempt, o Delivery
 	if o.State != DeliverySent {
 		next = o.NextAt
 	}
-	return safeLedger(ctx, changed(s.db.ExecContext(ctx, `UPDATE work_notifications SET state=?,reason=?,next_at=? WHERE id=? AND state='attempted' AND token=? AND attempted_at<=?`, o.State, o.Reason, next.UnixMicro(), a.Notification.ID, a.Token, now.UnixMicro())))
+	tx, e := s.db.BeginTx(ctx, nil)
+	if e != nil {
+		return safeLedger(ctx, e)
+	}
+	defer tx.Rollback()
+	if r := o.SentReference; r != nil {
+		if o.State != DeliverySent {
+			return ErrWorkInvalid
+		}
+		n, e := scanNotification(tx.QueryRowContext(ctx, `SELECT `+notificationColumns+` FROM work_notifications WHERE id=? AND state='attempted' AND token=?`, a.Notification.ID, a.Token))
+		if e != nil {
+			return lookupError(ctx, e, ErrStaleClaim)
+		}
+		if n.Intent.Kind != TextNotification || n.Intent.CaptureFailure != "" || r.ChatID != n.Intent.ChatID || r.SourceID != n.Intent.SourceID || r.Kind != SummaryReference || n.Intent.ResultAttemptID == nil {
+			return ErrWorkInvalid
+		}
+		if e = recordSentReference(ctx, tx, *r); e != nil {
+			return e
+		}
+	}
+	if e = changed(tx.ExecContext(ctx, `UPDATE work_notifications SET state=?,reason=?,next_at=? WHERE id=? AND state='attempted' AND token=? AND attempted_at<=?`, o.State, o.Reason, next.UnixMicro(), a.Notification.ID, a.Token, now.UnixMicro())); e != nil {
+		return safeLedger(ctx, e)
+	}
+	return safeLedger(ctx, tx.Commit())
 }
