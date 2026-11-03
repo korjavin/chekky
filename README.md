@@ -23,7 +23,7 @@ Runtime settings are environment variables, validated before storage is opened:
 | Setting | Requirement |
 | --- | --- |
 | `CHEKKY_ALLOWED_GROUP_IDS` | Required comma-separated negative int64 Telegram group IDs; empty/invalid input fails closed |
-| `CHEKKY_DATA_DIR` | Required absolute directory on a persistent local host volume |
+| `CHEKKY_DATA_DIR` | Required absolute directory on a persistent local host volume; container deployments require the [approved external mount](docs/deployment.md#external-storage-gate-before-any-stack-creation) |
 | `CHEKKY_PROVIDER` | Required: `cloudflare-workers-ai` |
 | `CHEKKY_MODEL` | Required: `@cf/cloudflare/clairic` |
 | `CHEKKY_TIMEZONE` | `Europe/Berlin` (default and only accepted zone) |
@@ -177,7 +177,11 @@ group authorization before ingress work and every outgoing action. Receipt
 content goes only to owner-approved Workers AI and Anthropic extraction adapters,
 apart from required Telegram transport. Neither adapter is called by ingestion.
 
-Extraction, valid ✍ stored → 👍 extracted reactions,
-replay, Portainer packaging and host-local backup/restore are later delivery
+Extraction, valid ✍ stored → 👍 extracted reactions and replay are later delivery
 steps. Real-month accuracy remains a measured gate, not a synthetic-test claim.
+
+Portainer packaging artifacts and host-local backup/restore guidance are present
+in the [deployment runbook](docs/deployment.md). Launch runtime alignment remains
+pending under ck-00h.7; actual deployment and restart/R2/restore verification
+remain pending under ck-00h.15.
 Host-local storage does not protect against host loss; off-host storage is deferred.
