@@ -326,7 +326,7 @@ func (r *Runtime) Deliver(ctx context.Context) error {
 			}
 		} // capture failures use the atomic ledger eligibility gate below
 		if !wanted {
-			if err := r.deferCandidate(ctx, n, time.Minute); err != nil {
+			if err := r.deferCandidate(ctx, n, 24*time.Hour); err != nil {
 				return err
 			}
 			continue
@@ -388,6 +388,11 @@ func (r *Runtime) Deliver(ctx context.Context) error {
 
 func (r *Runtime) deferCandidate(ctx context.Context, n storage.Notification, delay time.Duration) error {
 	now := r.now().Truncate(time.Microsecond)
+	// A wall-clock step after enumeration can make this snapshot no longer
+	// due. Leave it recoverable until its due time rather than stopping workers.
+	if now.Before(n.NextAt) {
+		return nil
+	}
 	if delay < time.Microsecond {
 		delay = time.Microsecond
 	}

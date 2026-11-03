@@ -257,14 +257,19 @@ failure evidence is checked again. Times normalize to UTC microseconds, advance
 strictly, and have a 24-hour maximum deferral horizon. A stale CAS is a benign
 skip, not permission to overwrite another transition or to send.
 
-Revoked scope rechecks after 30 seconds; obsolete intents after one minute;
+Revoked scope rechecks after 30 seconds; obsolete canonical intents after 24 hours
+(the API's maximum, avoiding minute-by-minute writes for historical album states);
 album quiet time rechecks near its deadline and blocked clears after one second.
+Obsolete immutable intents remain stored and can cause one scheduler write per
+row per 24 hours; launch adds no terminal state or history pruning.
 These scheduler decisions create no delivery attempt or synthetic outcome.
 Each pass handles at most 100 due candidates and moves skipped rows beyond its
 current time, letting subsequent passes drain a finite backlog beyond 1,000.
 Re-allowlisting can deliver still-unattempted current text, after fresh scope and
 state checks. Actual delivery still marks first, and any actual text attempt
 remains conservatively suppressed under the policy above.
+A backward wall-clock step can make an enumerated snapshot no longer due; it is
+left unchanged until its due time instead of stopping the capture/data workers.
 
 Album documents receive independent quoted replies. Aggregate reactions include
 all known persisted members, including pending/failed members. Every changed

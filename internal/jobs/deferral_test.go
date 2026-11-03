@@ -216,3 +216,76 @@ func TestObsoleteFailedReactionDefersWithoutOverwritingRealFailure(t *testing.T)
 		t.Fatal("obsolete failed reaction changed real outcome or blocked ready text")
 	}
 }
+
+func TestObsoleteAlbumIntentsDoNotRewriteEveryMinute(t *testing.T) {
+	h := setup(t)
+	ctx := context.Background()
+	h.saved(1, "album")
+	must(t, h.r.PlanOutput(ctx))
+	old, err := h.r.Store.DueNotifications(ctx, h.r.now(), 100)
+	must(t, err)
+	h.saved(2, "album")
+	must(t, h.r.PlanOutput(ctx))
+	h.saved(3, "album")
+	must(t, h.r.PlanOutput(ctx))
+	must(t, h.r.Deliver(ctx))
+	deferred := make([]storage.Notification, 0, len(old))
+	for _, n := range old {
+		after, err := h.r.Store.Notification(ctx, n.ID)
+		must(t, err)
+		if after.Attempts != 0 || !after.NextAt.Equal(h.r.now().Add(24*time.Hour).Truncate(time.Microsecond)) {
+			t.Fatal("obsolete canonical state not durably deferred at the daily bound")
+		}
+		deferred = append(deferred, after)
+	}
+	for range 3 {
+		h.advance(time.Minute)
+		must(t, h.r.Deliver(ctx))
+	}
+	for _, n := range deferred {
+		after, err := h.r.Store.Notification(ctx, n.ID)
+		must(t, err)
+		if !reflect.DeepEqual(n, after) {
+			t.Fatal("obsolete intent rewritten on minute rechecks")
+		}
+	}
+}
+
+func TestClockStepBetweenDueEnumerationAndDeferralIsBenign(t *testing.T) {
+	h := setup(t)
+	ctx := context.Background()
+	s := h.accept(1, "", h.data, "")
+	must(t, h.r.Store.FinishTelegramCapture(ctx, s.ID, "oversize"))
+	must(t, h.r.CaptureSettled(ctx))
+	n := h.texts()[0]
+	must(t, h.r.Store.DeferNotification(ctx, n, h.r.now(), h.r.now().Add(time.Second)))
+	h.advance(time.Second)
+	before, err := h.r.Store.Notification(ctx, n.ID)
+	must(t, err)
+	checks := 0
+	h.r.Gate = gateFunc(func(int64) bool {
+		checks++
+		if checks == 2 {
+			h.advance(-time.Minute)
+		}
+		return false
+	})
+	// Gate check1 is planning; check2 is the selected candidate immediately
+	// before scope deferral, after DueNotifications observed its due timestamp.
+	must(t, h.r.Deliver(ctx))
+	if checks < 2 {
+		t.Fatal("fixture did not step after enumeration")
+	}
+	after, err := h.r.Store.Notification(ctx, n.ID)
+	must(t, err)
+	if !reflect.DeepEqual(before, after) {
+		t.Fatal("not-currently-due snapshot mutated after clock step")
+	}
+	h.advance(time.Minute)
+	must(t, h.r.Deliver(ctx))
+	after, err = h.r.Store.Notification(ctx, n.ID)
+	must(t, err)
+	if !after.NextAt.After(h.r.now()) || after.Attempts != 0 {
+		t.Fatal("clock recovery lost future scheduling or consumed text")
+	}
+}
