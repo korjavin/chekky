@@ -1,0 +1,225 @@
+package storage
+
+import (
+	"bytes"
+	"context"
+	"database/sql"
+	"time"
+)
+
+type NotificationKind string
+
+const (
+	TextNotification     NotificationKind = "text"
+	ReactionNotification NotificationKind = "reaction"
+)
+
+type DeliveryState string
+
+const (
+	DeliveryPending   DeliveryState = "pending"
+	DeliveryAttempted DeliveryState = "attempted"
+	DeliverySent      DeliveryState = "sent"
+	DeliveryFailed    DeliveryState = "failed"
+	DeliveryAmbiguous DeliveryState = "ambiguous"
+)
+
+type DeliveryReason string
+
+const (
+	DeliveryReasonSent        DeliveryReason = "sent"
+	DeliveryReasonTimeout     DeliveryReason = "timeout"
+	DeliveryReasonUnavailable DeliveryReason = "unavailable"
+	DeliveryReasonRateLimited DeliveryReason = "rate_limited"
+	DeliveryReasonDenied      DeliveryReason = "denied"
+	DeliveryReasonRejected    DeliveryReason = "rejected"
+	DeliveryReasonUnknown     DeliveryReason = "unknown"
+)
+
+// NotificationIntent contains private payload/target data. StableKey must be an
+// opaque deterministic identity, never receipt text, a credential or a URL.
+type NotificationIntent struct {
+	StableKey         string
+	SourceID          int64
+	ResultAttemptID   *int64
+	ChatID, MessageID int64
+	Kind              NotificationKind
+	Payload           []byte
+}
+type Notification struct {
+	ID          int64
+	Intent      NotificationIntent
+	State       DeliveryState
+	Attempts    int
+	Token       string
+	AttemptedAt *time.Time
+	NextAt      time.Time
+	Reason      DeliveryReason
+}
+type DeliveryAttempt struct {
+	Notification Notification
+	Token        string
+}
+type DeliveryOutcome struct {
+	State  DeliveryState
+	Reason DeliveryReason
+	NextAt time.Time
+}
+
+const notificationColumns = `id,stable_key,source_id,result_attempt_id,chat_id,message_id,kind,payload,state,attempts,token,attempted_at,next_at,reason`
+
+func scanNotification(row receiptScanner) (Notification, error) {
+	var n Notification
+	var token *string
+	var attempted *int64
+	var next int64
+	e := row.Scan(&n.ID, &n.Intent.StableKey, &n.Intent.SourceID, &n.Intent.ResultAttemptID, &n.Intent.ChatID, &n.Intent.MessageID, &n.Intent.Kind, &n.Intent.Payload, &n.State, &n.Attempts, &token, &attempted, &next, &n.Reason)
+	if token != nil {
+		n.Token = *token
+	}
+	if attempted != nil {
+		t := time.UnixMicro(*attempted).UTC()
+		n.AttemptedAt = &t
+	}
+	n.NextAt = time.UnixMicro(next).UTC()
+	return n, e
+}
+func sameIntent(a, b NotificationIntent) bool {
+	return a.StableKey == b.StableKey && a.SourceID == b.SourceID && a.ChatID == b.ChatID && a.MessageID == b.MessageID && a.Kind == b.Kind && bytes.Equal(a.Payload, b.Payload) &&
+		((a.ResultAttemptID == nil && b.ResultAttemptID == nil) || (a.ResultAttemptID != nil && b.ResultAttemptID != nil && *a.ResultAttemptID == *b.ResultAttemptID))
+}
+func (s *Store) EnsureNotification(ctx context.Context, in NotificationIntent) (Notification, error) {
+	if !attemptKeyPattern.MatchString(in.StableKey) || len(in.Payload) == 0 || len(in.Payload) > 16384 || (in.Kind != TextNotification && in.Kind != ReactionNotification) {
+		return Notification{}, ErrWorkInvalid
+	}
+	tx, e := s.db.BeginTx(ctx, nil)
+	if e != nil {
+		return Notification{}, ErrLedger
+	}
+	defer tx.Rollback()
+	// A key reuse conflicts even when its new source/target would be invalid.
+	n, e := scanNotification(tx.QueryRowContext(ctx, `SELECT `+notificationColumns+` FROM work_notifications WHERE stable_key=?`, in.StableKey))
+	if e == nil {
+		if !sameIntent(n.Intent, in) {
+			return Notification{}, ErrNotificationConflict
+		}
+		return n, nil
+	}
+	if e != sql.ErrNoRows {
+		return Notification{}, ErrLedger
+	}
+	var sourceID int64
+	if e = tx.QueryRowContext(ctx, `SELECT id FROM sources WHERE id=? AND status='stored' AND chat_id=? AND message_id=?`, in.SourceID, in.ChatID, in.MessageID).Scan(&sourceID); e != nil {
+		return Notification{}, ErrWorkEvidence
+	}
+	if in.ResultAttemptID != nil {
+		var id int64
+		if e = tx.QueryRowContext(ctx, `SELECT attempt_id FROM receipt_results WHERE attempt_id=? AND source_id=?`, *in.ResultAttemptID, in.SourceID).Scan(&id); e != nil {
+			return Notification{}, ErrWorkEvidence
+		}
+	}
+	r, e := tx.ExecContext(ctx, `INSERT INTO work_notifications(stable_key,source_id,result_attempt_id,chat_id,message_id,kind,payload) VALUES(?,?,?,?,?,?,?)`, in.StableKey, in.SourceID, in.ResultAttemptID, in.ChatID, in.MessageID, in.Kind, in.Payload)
+	if e != nil {
+		return Notification{}, ErrLedger
+	}
+	id, e := r.LastInsertId()
+	if e != nil {
+		return Notification{}, ErrLedger
+	}
+	n, e = scanNotification(tx.QueryRowContext(ctx, `SELECT `+notificationColumns+` FROM work_notifications WHERE id=?`, id))
+	if e != nil {
+		return Notification{}, ErrLedger
+	}
+	if e = tx.Commit(); e != nil {
+		return Notification{}, ErrLedger
+	}
+	return n, nil
+}
+func (s *Store) Notification(ctx context.Context, id int64) (Notification, error) {
+	n, e := scanNotification(s.db.QueryRowContext(ctx, `SELECT `+notificationColumns+` FROM work_notifications WHERE id=?`, id))
+	return n, safeLedger(e)
+}
+
+const notificationEligible = `(state='pending' OR (kind='reaction' AND state IN ('attempted','failed','ambiguous'))) AND next_at<=?`
+
+// DueNotifications only enumerates candidates. MarkAttempted is the atomic
+// gate; enumeration never authorizes delivery. Text leaves this set permanently
+// before the network call, including when the process crashes before that call.
+func (s *Store) DueNotifications(ctx context.Context, now time.Time, limit int) ([]Notification, error) {
+	if !validWorkTime(now) || limit < 1 || limit > 1000 {
+		return nil, ErrWorkInvalid
+	}
+	rows, e := s.db.QueryContext(ctx, `SELECT `+notificationColumns+` FROM work_notifications WHERE `+notificationEligible+` ORDER BY next_at,id LIMIT ?`, now.UnixMicro(), limit)
+	if e != nil {
+		return nil, ErrLedger
+	}
+	defer rows.Close()
+	var ns []Notification
+	for rows.Next() {
+		n, e := scanNotification(rows)
+		if e != nil {
+			return nil, ErrLedger
+		}
+		ns = append(ns, n)
+	}
+	return ns, safeLedger(rows.Err())
+}
+
+// MarkAttempted commits before sending. retryAfter is an exclusive attempt
+// window for idempotent reactions. It NEVER re-enables attempted text.
+func (s *Store) MarkAttempted(ctx context.Context, id int64, now, retryAfter time.Time) (DeliveryAttempt, error) {
+	if !validWorkTime(now) || !retryAfter.After(now) {
+		return DeliveryAttempt{}, ErrWorkInvalid
+	}
+	tx, e := s.db.BeginTx(ctx, nil)
+	if e != nil {
+		return DeliveryAttempt{}, ErrLedger
+	}
+	defer tx.Rollback()
+	token, e := workToken()
+	if e != nil {
+		return DeliveryAttempt{}, e
+	}
+	e = changed(tx.ExecContext(ctx, `UPDATE work_notifications SET state='attempted',attempts=attempts+1,token=?,attempted_at=?,next_at=?,reason='' WHERE id=? AND `+notificationEligible, token, now.UnixMicro(), retryAfter.UnixMicro(), id, now.UnixMicro()))
+	if e == ErrStaleClaim {
+		return DeliveryAttempt{}, ErrNotificationSuppressed
+	}
+	if e != nil {
+		return DeliveryAttempt{}, e
+	}
+	n, e := scanNotification(tx.QueryRowContext(ctx, `SELECT `+notificationColumns+` FROM work_notifications WHERE id=?`, id))
+	if e != nil {
+		return DeliveryAttempt{}, ErrLedger
+	}
+	if e = tx.Commit(); e != nil {
+		return DeliveryAttempt{}, ErrLedger
+	}
+	return DeliveryAttempt{Notification: n, Token: token}, nil
+}
+func validDeliveryOutcome(o DeliveryOutcome, now time.Time) bool {
+	switch o.State {
+	case DeliverySent:
+		return o.Reason == DeliveryReasonSent
+	case DeliveryAmbiguous:
+		return (o.Reason == DeliveryReasonTimeout || o.Reason == DeliveryReasonUnknown) && o.NextAt.After(now)
+	case DeliveryFailed:
+		switch o.Reason {
+		case DeliveryReasonUnavailable, DeliveryReasonRateLimited, DeliveryReasonDenied, DeliveryReasonRejected:
+			return o.NextAt.After(now)
+		}
+	}
+	return false
+}
+
+// RecordOutcome never stores an error string. A superseded reaction attempt
+// cannot overwrite a newer outcome; text has no automatic recovery/resend API.
+func (s *Store) RecordOutcome(ctx context.Context, a DeliveryAttempt, o DeliveryOutcome, now time.Time) error {
+	if !validWorkTime(now) || a.Token == "" || !validDeliveryOutcome(o, now) {
+		return ErrWorkInvalid
+	}
+	next := now
+	if o.State != DeliverySent {
+		next = o.NextAt
+	}
+	return changed(s.db.ExecContext(ctx, `UPDATE work_notifications SET state=?,reason=?,next_at=? WHERE id=? AND state='attempted' AND token=? AND attempted_at<=?`, o.State, o.Reason, next.UnixMicro(), a.Notification.ID, a.Token, now.UnixMicro()))
+}

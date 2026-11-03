@@ -1,0 +1,397 @@
+package storage
+
+import (
+	"context"
+	"crypto/rand"
+	"database/sql"
+	"encoding/hex"
+	"errors"
+	"strings"
+	"time"
+)
+
+type JobKind string
+
+const (
+	ExtractionJob  JobKind = "extraction"
+	ArchiveJob     JobKind = "archive"
+	ArchiveVersion         = "original-v1"
+)
+
+type JobState string
+
+const (
+	JobPending JobState = "pending"
+	JobRunning JobState = "running"
+	JobRetry   JobState = "retry"
+	JobParked  JobState = "parked"
+	JobDone    JobState = "done"
+)
+
+// Reason is a closed, content-free diagnostic vocabulary. Never cast private errors.
+type Reason string
+
+const (
+	ReasonTimeout            Reason = "timeout"
+	ReasonUnavailable        Reason = "unavailable"
+	ReasonRateLimited        Reason = "rate_limited"
+	ReasonProviderFailure    Reason = "provider_failure"
+	ReasonVerificationFailed Reason = "verification_failed"
+	ReasonAuth               Reason = "auth"
+	ReasonConfig             Reason = "config"
+	ReasonScopeRevoked       Reason = "scope_revoked"
+	ReasonLeaseExpired       Reason = "lease_expired"
+	ReasonOperatorRecovery   Reason = "operator_recovery"
+)
+
+var (
+	ErrWorkInvalid            = errors.New("work_invalid")
+	ErrStaleClaim             = errors.New("work_stale_claim")
+	ErrWorkEvidence           = errors.New("work_evidence_mismatch")
+	ErrWorkNonTerminal        = errors.New("work_result_requires_retry_or_park")
+	ErrLedger                 = errors.New("work_ledger_failure")
+	ErrNotificationConflict   = errors.New("notification_key_conflict")
+	ErrNotificationSuppressed = errors.New("notification_suppressed")
+)
+
+type Job struct {
+	ID, SourceID    int64
+	SourceSHA256    string
+	Kind            JobKind
+	Version         string
+	State           JobState
+	Attempts        int
+	NextAt          time.Time
+	Reason          Reason
+	ResultAttemptID *int64
+	ArchiveKey      *string
+	ArchiveSize     *int64
+	VerifiedAt      *time.Time
+}
+type Claim struct {
+	Job                   Job
+	Token                 string
+	ClaimedAt, LeaseUntil time.Time
+}
+type Retry struct {
+	Reason Reason
+	NextAt time.Time
+}
+
+// VerifiedArchive is an assertion by the trusted caller AFTER remote verification,
+// never a PUT acknowledgment. Storage validates binding, not remote authenticity.
+type VerifiedArchive struct {
+	Verified   bool
+	SourceID   int64
+	SHA256     string
+	Size       int64
+	Key        string
+	VerifiedAt time.Time
+}
+
+func workToken() (string, error) {
+	var b [32]byte
+	if _, e := rand.Read(b[:]); e != nil {
+		return "", ErrLedger
+	}
+	return hex.EncodeToString(b[:]), nil
+}
+func validWorkTime(t time.Time) bool { return !t.IsZero() && t.UnixMicro() > 0 }
+func safeLedger(err error) error {
+	if err != nil {
+		return ErrLedger
+	}
+	return nil
+}
+func changed(res sql.Result, err error) error {
+	if err != nil {
+		return ErrLedger
+	}
+	n, e := res.RowsAffected()
+	if e != nil {
+		return ErrLedger
+	}
+	if n != 1 {
+		return ErrStaleClaim
+	}
+	return nil
+}
+
+func ensureWork(ctx context.Context, tx *sql.Tx, sourceID int64, version string) error {
+	var hash string
+	if e := tx.QueryRowContext(ctx, `SELECT sha256 FROM sources WHERE id=? AND status='stored'`, sourceID).Scan(&hash); e != nil {
+		return ErrWorkInvalid
+	}
+	for _, k := range []JobKind{ExtractionJob, ArchiveJob} {
+		v := version
+		if k == ArchiveJob {
+			v = ArchiveVersion
+		}
+		if _, e := tx.ExecContext(ctx, `INSERT INTO work_jobs(source_id,source_sha256,kind,version) SELECT ?,?,?,? WHERE NOT EXISTS(SELECT 1 FROM work_jobs WHERE source_id=? AND source_sha256=? AND kind=? AND version=?)`, sourceID, hash, k, v, sourceID, hash, k, v); e != nil {
+			return ErrLedger
+		}
+	}
+	return nil
+}
+func (s *Store) EnsureSourceWork(ctx context.Context, sourceID int64, extractionVersion string) error {
+	if !attemptKeyPattern.MatchString(extractionVersion) {
+		return ErrWorkInvalid
+	}
+	tx, e := s.db.BeginTx(ctx, nil)
+	if e != nil {
+		return ErrLedger
+	}
+	defer tx.Rollback()
+	if e = ensureWork(ctx, tx, sourceID, extractionVersion); e != nil {
+		return e
+	}
+	return safeLedger(tx.Commit())
+}
+
+// ReconcileSavedSources repairs the source-commit/enqueue gap, including old
+// metadata-unknown sources. It never rewrites a source or receipt journal.
+func (s *Store) ReconcileSavedSources(ctx context.Context, extractionVersion string) error {
+	if !attemptKeyPattern.MatchString(extractionVersion) {
+		return ErrWorkInvalid
+	}
+	tx, e := s.db.BeginTx(ctx, nil)
+	if e != nil {
+		return ErrLedger
+	}
+	defer tx.Rollback()
+	rows, e := tx.QueryContext(ctx, `SELECT id FROM sources WHERE status='stored' ORDER BY id`)
+	if e != nil {
+		return ErrLedger
+	}
+	var ids []int64
+	for rows.Next() {
+		var id int64
+		if e = rows.Scan(&id); e != nil {
+			rows.Close()
+			return ErrLedger
+		}
+		ids = append(ids, id)
+	}
+	e = rows.Err()
+	rows.Close()
+	if e != nil {
+		return ErrLedger
+	}
+	for _, id := range ids {
+		if e = ensureWork(ctx, tx, id, extractionVersion); e != nil {
+			return e
+		}
+	}
+	return safeLedger(tx.Commit())
+}
+
+const jobColumns = `id,source_id,source_sha256,kind,version,state,attempts,next_at,reason,result_attempt_id,archive_key,archive_size,verified_at`
+
+func scanJob(row receiptScanner) (Job, error) {
+	var j Job
+	var next int64
+	var verified *int64
+	e := row.Scan(&j.ID, &j.SourceID, &j.SourceSHA256, &j.Kind, &j.Version, &j.State, &j.Attempts, &next, &j.Reason, &j.ResultAttemptID, &j.ArchiveKey, &j.ArchiveSize, &verified)
+	j.NextAt = time.UnixMicro(next).UTC()
+	if verified != nil {
+		t := time.UnixMicro(*verified).UTC()
+		j.VerifiedAt = &t
+	}
+	return j, e
+}
+func (s *Store) Job(ctx context.Context, id int64) (Job, error) {
+	j, e := scanJob(s.db.QueryRowContext(ctx, `SELECT `+jobColumns+` FROM work_jobs WHERE id=?`, id))
+	return j, safeLedger(e)
+}
+
+// ClaimDue returns nil when no eligible work exists. One immediate SQLite
+// transaction selects and claims one job, across independent Store connections.
+func (s *Store) ClaimDue(ctx context.Context, now, leaseUntil time.Time, kinds []JobKind) (*Claim, error) {
+	if !validWorkTime(now) || !leaseUntil.After(now) || len(kinds) == 0 || len(kinds) > 2 {
+		return nil, ErrWorkInvalid
+	}
+	args := []any{now.UnixMicro()}
+	marks := make([]string, len(kinds))
+	for i, k := range kinds {
+		if k != ExtractionJob && k != ArchiveJob {
+			return nil, ErrWorkInvalid
+		}
+		args = append(args, k)
+		marks[i] = "?"
+	}
+	tx, e := s.db.BeginTx(ctx, nil)
+	if e != nil {
+		return nil, ErrLedger
+	}
+	defer tx.Rollback()
+	j, e := scanJob(tx.QueryRowContext(ctx, `SELECT `+jobColumns+` FROM work_jobs WHERE state IN ('pending','retry') AND next_at<=? AND kind IN (`+strings.Join(marks, ",")+`) ORDER BY next_at,id LIMIT 1`, args...))
+	if e == sql.ErrNoRows {
+		return nil, nil
+	}
+	if e != nil {
+		return nil, ErrLedger
+	}
+	token, e := workToken()
+	if e != nil {
+		return nil, e
+	}
+	if e = changed(tx.ExecContext(ctx, `UPDATE work_jobs SET state='running',attempts=attempts+1,token=?,claimed_at=?,lease_until=? WHERE id=? AND state IN ('pending','retry')`, token, now.UnixMicro(), leaseUntil.UnixMicro(), j.ID)); e != nil {
+		return nil, e
+	}
+	if e = tx.Commit(); e != nil {
+		return nil, ErrLedger
+	}
+	j.State = JobRunning
+	j.Attempts++
+	return &Claim{Job: j, Token: token, ClaimedAt: now.UTC(), LeaseUntil: leaseUntil.UTC()}, nil
+}
+func liveJob(ctx context.Context, tx *sql.Tx, c Claim, now time.Time) (Job, error) {
+	if !validWorkTime(now) || c.Token == "" {
+		return Job{}, ErrWorkInvalid
+	}
+	j, e := scanJob(tx.QueryRowContext(ctx, `SELECT `+jobColumns+` FROM work_jobs WHERE id=? AND state='running' AND token=? AND claimed_at<=? AND lease_until>?`, c.Job.ID, c.Token, now.UnixMicro(), now.UnixMicro()))
+	if e == sql.ErrNoRows {
+		return Job{}, ErrStaleClaim
+	}
+	if e != nil {
+		return Job{}, ErrLedger
+	}
+	return j, nil
+}
+func (s *Store) CompleteExtraction(ctx context.Context, c Claim, attemptID int64, now time.Time) error {
+	tx, e := s.db.BeginTx(ctx, nil)
+	if e != nil {
+		return ErrLedger
+	}
+	defer tx.Rollback()
+	j, e := liveJob(ctx, tx, c, now)
+	if e != nil {
+		return e
+	}
+	if j.Kind != ExtractionJob {
+		return ErrWorkInvalid
+	}
+	var status, hash string
+	var source int64
+	e = tx.QueryRowContext(ctx, `SELECT r.status,a.source_id,a.source_sha256 FROM receipt_results r JOIN receipt_attempts a ON a.id=r.attempt_id WHERE r.attempt_id=?`, attemptID).Scan(&status, &source, &hash)
+	if e != nil || source != j.SourceID || hash != j.SourceSHA256 {
+		return ErrWorkEvidence
+	}
+	if status != "useful" && status != "empty" && status != "unsupported" {
+		return ErrWorkNonTerminal
+	}
+	if e = changed(tx.ExecContext(ctx, `UPDATE work_jobs SET state='done',result_attempt_id=?,token=NULL,claimed_at=NULL,lease_until=NULL,reason='' WHERE id=?`, attemptID, j.ID)); e != nil {
+		return e
+	}
+	return safeLedger(tx.Commit())
+}
+func validArchiveKey(key string) bool {
+	return len(key) > 0 && len(key) <= 1024 && !strings.HasPrefix(key, "/") && !strings.Contains(key, "..") && !strings.ContainsAny(key, "\x00\r\n\\:?")
+}
+
+// PrepareArchive binds the deterministic private object key before network I/O.
+// It remains immutable through retries and operator recovery.
+func (s *Store) PrepareArchive(ctx context.Context, c Claim, key string, now time.Time) error {
+	if !validArchiveKey(key) {
+		return ErrWorkInvalid
+	}
+	tx, e := s.db.BeginTx(ctx, nil)
+	if e != nil {
+		return ErrLedger
+	}
+	defer tx.Rollback()
+	j, e := liveJob(ctx, tx, c, now)
+	if e != nil {
+		return e
+	}
+	if j.Kind != ArchiveJob {
+		return ErrWorkInvalid
+	}
+	if j.ArchiveKey != nil {
+		if *j.ArchiveKey != key {
+			return ErrWorkEvidence
+		}
+		return nil
+	}
+	if e = changed(tx.ExecContext(ctx, `UPDATE work_jobs SET archive_key=? WHERE id=?`, key, j.ID)); e != nil {
+		return e
+	}
+	return safeLedger(tx.Commit())
+}
+func (s *Store) CompleteArchive(ctx context.Context, c Claim, v VerifiedArchive, now time.Time) error {
+	tx, e := s.db.BeginTx(ctx, nil)
+	if e != nil {
+		return ErrLedger
+	}
+	defer tx.Rollback()
+	j, e := liveJob(ctx, tx, c, now)
+	if e != nil {
+		return e
+	}
+	var size, claimed int64
+	e = tx.QueryRowContext(ctx, `SELECT s.byte_size,w.claimed_at FROM sources s JOIN work_jobs w ON w.source_id=s.id WHERE w.id=?`, j.ID).Scan(&size, &claimed)
+	if e != nil {
+		return ErrLedger
+	}
+	if j.Kind != ArchiveJob || !v.Verified || v.SourceID != j.SourceID || v.SHA256 != j.SourceSHA256 || v.Size != size || j.ArchiveKey == nil || v.Key != *j.ArchiveKey || !validWorkTime(v.VerifiedAt) || v.VerifiedAt.UnixMicro() < claimed || v.VerifiedAt.After(now) {
+		return ErrWorkEvidence
+	}
+	if e = changed(tx.ExecContext(ctx, `UPDATE work_jobs SET state='done',archive_size=?,verified_at=?,token=NULL,claimed_at=NULL,lease_until=NULL,reason='' WHERE id=?`, v.Size, v.VerifiedAt.UnixMicro(), j.ID)); e != nil {
+		return e
+	}
+	return safeLedger(tx.Commit())
+}
+func retryReason(r Reason) bool {
+	switch r {
+	case ReasonTimeout, ReasonUnavailable, ReasonRateLimited, ReasonProviderFailure, ReasonVerificationFailed:
+		return true
+	}
+	return false
+}
+func parkReason(r Reason) bool {
+	return retryReason(r) || r == ReasonAuth || r == ReasonConfig || r == ReasonScopeRevoked
+}
+func (s *Store) transitionJob(ctx context.Context, c Claim, state JobState, r Reason, next, now time.Time) error {
+	tx, e := s.db.BeginTx(ctx, nil)
+	if e != nil {
+		return ErrLedger
+	}
+	defer tx.Rollback()
+	j, e := liveJob(ctx, tx, c, now)
+	if e != nil {
+		return e
+	}
+	if e = changed(tx.ExecContext(ctx, `UPDATE work_jobs SET state=?,reason=?,next_at=?,token=NULL,claimed_at=NULL,lease_until=NULL WHERE id=?`, state, r, next.UnixMicro(), j.ID)); e != nil {
+		return e
+	}
+	return safeLedger(tx.Commit())
+}
+func (s *Store) RetryJob(ctx context.Context, c Claim, r Retry, now time.Time) error {
+	if !retryReason(r.Reason) || !validWorkTime(r.NextAt) || !r.NextAt.After(now) {
+		return ErrWorkInvalid
+	}
+	return s.transitionJob(ctx, c, JobRetry, r.Reason, r.NextAt, now)
+}
+func (s *Store) ParkJob(ctx context.Context, c Claim, reason Reason, now time.Time) error {
+	if !parkReason(reason) {
+		return ErrWorkInvalid
+	}
+	return s.transitionJob(ctx, c, JobParked, reason, now, now)
+}
+func (s *Store) RecoverJob(ctx context.Context, id int64, now time.Time) error {
+	if !validWorkTime(now) {
+		return ErrWorkInvalid
+	}
+	return changed(s.db.ExecContext(ctx, `UPDATE work_jobs SET state='retry',reason='operator_recovery',next_at=? WHERE id=? AND state='parked'`, now.UnixMicro(), id))
+}
+func (s *Store) ReclaimExpired(ctx context.Context, now time.Time) (int64, error) {
+	if !validWorkTime(now) {
+		return 0, ErrWorkInvalid
+	}
+	r, e := s.db.ExecContext(ctx, `UPDATE work_jobs SET state='retry',reason='lease_expired',next_at=?,token=NULL,claimed_at=NULL,lease_until=NULL WHERE state='running' AND lease_until<=?`, now.UnixMicro(), now.UnixMicro())
+	if e != nil {
+		return 0, ErrLedger
+	}
+	n, e := r.RowsAffected()
+	return n, safeLedger(e)
+}

@@ -1,0 +1,145 @@
+# Launch ledger integration contract (.17 → .7)
+
+Storage owns the following DTOs and methods. There are no imports from archive
+or notifications. Runtime maps both adapters' DTOs, formats payloads, rechecks the
+current allowlist before every provider/archive/output call, and owns scheduling,
+bounded backoff, retry budgets, two-second album debounce and late-member ordering.
+No network operation belongs inside a storage transaction.
+
+All methods below have receiver `*Store`. `ctx` is `context.Context`; all time
+arguments are `time.Time` from the caller's current UTC clock. Times persist at
+microsecond resolution. Use positive times and lease/retry intervals of at least
+one microsecond. A zero stored due time is returned as Unix epoch, meaning due.
+
+```go
+EnsureSourceWork(ctx context.Context, sourceID int64, extractionVersion string) error
+ReconcileSavedSources(ctx context.Context, extractionVersion string) error
+ClaimDue(ctx context.Context, now, leaseUntil time.Time, kinds []JobKind) (*Claim, error)
+Job(ctx context.Context, id int64) (Job, error)
+CompleteExtraction(ctx context.Context, c Claim, attemptID int64, now time.Time) error
+PrepareArchive(ctx context.Context, c Claim, key string, now time.Time) error
+CompleteArchive(ctx context.Context, c Claim, v VerifiedArchive, now time.Time) error
+RetryJob(ctx context.Context, c Claim, r Retry, now time.Time) error
+ParkJob(ctx context.Context, c Claim, reason Reason, now time.Time) error
+RecoverJob(ctx context.Context, id int64, now time.Time) error
+ReclaimExpired(ctx context.Context, now time.Time) (int64, error)
+```
+
+`JobKind`: `ExtractionJob`, `ArchiveJob`. `JobState`: `JobPending`, `JobRunning`,
+`JobRetry`, `JobParked`, `JobDone`. `Job` fields: `ID, SourceID int64`,
+`SourceSHA256 string`, `Kind JobKind`, `Version string`, `State JobState`,
+`Attempts int`, `NextAt time.Time`, `Reason Reason`, `ResultAttemptID *int64`,
+`ArchiveKey *string`, `ArchiveSize *int64`, `VerifiedAt *time.Time`.
+`Claim` fields: `Job Job`, `Token string`, `ClaimedAt, LeaseUntil time.Time`.
+`Retry` fields: `Reason Reason`, `NextAt time.Time`.
+
+Ensure is transactional and repeatable only for STORED sources. Reconcile ensures
+both jobs for every saved source, including historical metadata-unknown sources;
+run after original recovery on startup and ensure after capture. Extraction
+versions are opaque orchestration identities (`[A-Za-z0-9._:-]{1,128}`): .7 chooses
+a stable pipeline version and is responsible for using its matching extractor.
+Archive uses `ArchiveVersion = "original-v1"` independently of extraction version.
+No existing source, sender metadata, journal, raw result or active useful result
+is modified. A provider/archive failure cannot alter the other job.
+
+ClaimDue atomically claims ONE due pending/retry job of the requested kind(s),
+returning `(nil, nil)` when none is due. Each claim increments Attempts and has a
+new random token. All claim mutations use the database identity/token and require
+`claimed_at <= now < lease_until`; caller-edited DTO evidence is never trusted.
+ReclaimExpired atomically moves expired running jobs to retry, clearing tokens.
+It returns the affected count. No renewal or scheduler loop is supplied: choose
+a bounded operation timeout shorter than the lease. Failed stale completion
+does not discard an already persisted .6 result: the next worker can locate and
+reuse that evidence using existing ReceiptResult/PendingReceiptAttempts APIs.
+
+CompleteExtraction references an EXISTING .6 receipt_results attempt bound to the
+same source and hash. Useful, terminal empty and unsupported complete the job;
+empty/unsupported never fabricate an active useful result. Error and non-useful
+partial return `ErrWorkNonTerminal`: runtime must retry or park, never blame the
+photo for a provider failure. Existing .6 exact money/provenance remains intact.
+No new attempt/result is created by this ledger.
+
+Archive sequence: derive deterministic private key using the archive adapter;
+PrepareArchive persists it BEFORE upload and refuses a different key on retries.
+After the adapter verifies remote content, map its explicit successful verification
+to `VerifiedArchive{Verified bool, SourceID int64, SHA256 string, Size int64,
+Key string, VerifiedAt time.Time}`. CompleteArchive requires Verified=true,
+source ID/hash/size equal to the immutable stored source, key equal to the prepared
+key, and verification time within the CURRENT claim and no later than now.
+Unverified PUT responses, ETags, pending/timeouts and failed hash checks are not
+verification receipts. Storage validates the caller assertion and binding; it
+does not prove remote contents or mint remote proof. Do not construct Verified=true
+until the adapter actually confirms remote content. A reclaimed upload must be
+verified again under its new claim. Keys must be relative, nonempty, <=1024 bytes,
+without `..`, NUL, CR, LF, backslash, colon or question mark. Local files stay put.
+
+Retry accepts future NextAt and ReasonTimeout/Unavailable/RateLimited/
+ProviderFailure/VerificationFailed. Park also accepts ReasonAuth/Config/
+ScopeRevoked. Auth/config cannot be scheduled as retry. RecoverJob is explicit
+operator-controlled parked → retry, retaining archive key and attempts, with
+ReasonOperatorRecovery. Reclaim uses ReasonLeaseExpired. Codes are closed local
+constants; arbitrary strings are rejected. Runtime enforces its retry budget and
+maps adapter failures to these codes, with no raw error text.
+
+```go
+EnsureNotification(ctx context.Context, in NotificationIntent) (Notification, error)
+Notification(ctx context.Context, id int64) (Notification, error)
+DueNotifications(ctx context.Context, now time.Time, limit int) ([]Notification, error)
+MarkAttempted(ctx context.Context, id int64, now, retryAfter time.Time) (DeliveryAttempt, error)
+RecordOutcome(ctx context.Context, a DeliveryAttempt, o DeliveryOutcome, now time.Time) error
+SourceWork(ctx context.Context, id int64) (SourceWorkSnapshot, error)
+KnownAlbum(ctx context.Context, chatID int64, mediaGroupID string) (AlbumSnapshot, error)
+```
+
+`NotificationIntent` fields: `StableKey string`, `SourceID int64`,
+`ResultAttemptID *int64`, `ChatID, MessageID int64`, `Kind NotificationKind`,
+`Payload []byte`. Kind is TextNotification or ReactionNotification; payload is an
+opaque private serialized action (1..16384 bytes), with no formatter dependency.
+StableKey uses the version syntax above and must identify one immutable intent.
+Ensure repeats the same full intent or returns ErrNotificationConflict. Source
+must be stored, target must equal that source's chat/message, optional result must
+belong to that source. For an album, use the target member as SourceID; aggregate
+evidence may be carried in the immutable payload with ResultAttemptID omitted.
+Do not include raw provider errors or credentials. Runtime owns payload mapping
+and stable-key policy; late-member replacement/clear actions need new keys.
+
+`Notification` fields: `ID int64`, `Intent NotificationIntent`, `State DeliveryState`,
+`Attempts int`, `Token string`, `AttemptedAt *time.Time`, `NextAt time.Time`,
+`Reason DeliveryReason`. `DeliveryAttempt` fields: `Notification Notification`,
+`Token string`. `DeliveryOutcome` fields: `State DeliveryState`,
+`Reason DeliveryReason`, `NextAt time.Time`.
+
+DueNotifications (limit 1..1000) enumerates candidates, granting NO send permission.
+MarkAttempted atomically commits before any network send and returns its token.
+Send only after success. Text can transition from pending ONCE: attempted, failed,
+ambiguous and sent text all remain suppressed across restart and repeated ensure.
+This chooses possible missed text over duplicate text after uncertain send/crash;
+there is no true exactly-once Telegram promise or text replay/recovery endpoint.
+Reactions are idempotent SET operations; attempted/failed/ambiguous reactions can
+be attempted again at NextAt. retryAfter is the future attempt window deadline.
+A fresh token fences old outcomes after a new attempt. No reaction clear/recompute
+policy lives here; .7 must serialize ordered late-album actions.
+
+RecordOutcome accepts DeliverySent + DeliveryReasonSent, DeliveryAmbiguous +
+DeliveryReasonTimeout/Unknown, or DeliveryFailed + DeliveryReasonUnavailable/
+RateLimited/Denied/Rejected. Failed/ambiguous require future NextAt even for text
+(which remains suppressed). Only the current attempted token can record an outcome.
+Map send timeouts to ambiguous. Sent is terminal. All errors from these new APIs
+are content-free sentinels: ErrWorkInvalid, ErrStaleClaim, ErrWorkEvidence,
+ErrWorkNonTerminal, ErrLedger, ErrNotificationConflict, ErrNotificationSuppressed.
+Never log returned private source/intent/payload/key data.
+
+`SourceWorkSnapshot` fields: `Source contracts.Source`, `Jobs []Job`,
+`LatestResultAttemptID *int64`, `LatestResultStatus string`,
+`UsefulResultAttemptID *int64`. `AlbumSnapshot` fields: `ChatID int64`,
+`MediaGroupID string`, `Members []SourceWorkSnapshot`. Each query reads one
+consistent transaction. KnownAlbum is scoped by chat AND album ID, ordered by
+message/attachment, includes pending sources, and makes no completeness claim.
+Use existing ReceiptResult/ActiveReceiptResult to load the private evidence by ID;
+map it to .18 snapshots without exposing sender metadata to inference/output.
+
+Migration005 adds only work_jobs and work_notifications, constraints, indexes and
+identity-preservation triggers. Existing embed discovers it; no registry change.
+It upgrades contiguous checksummed001–004 on the existing Store/database path;
+no second DB, automatic enqueue, source backfill or pruning. Runtime initiates
+reconcile and explicit recovery after checking scope and configuration.
