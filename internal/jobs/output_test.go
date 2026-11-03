@@ -64,6 +64,10 @@ func TestCurrencyPolicyThroughCommittedJobAndSnapshot(t *testing.T) {
 }
 
 func TestCurrencyWordingUpgradeNeverResendsHistoricalText(t *testing.T) {
+	// Literal output of the pre-fallback origin/main formatter for
+	// receipt-synthetic.json. Pin spacing and part order independently of the
+	// current planner and its legacy-identity compatibility replacement.
+	const legacyText = "Удалось прочитать часть данных: позиций: 1, сумма 1,200 (валюта неизвестна), похоже: продукты, магазин: Synthetic Shop, дата 2026-11-02."
 	for _, album := range []string{"", "album"} {
 		for _, state := range []storage.DeliveryState{storage.DeliveryPending, storage.DeliveryAttempted, storage.DeliverySent, storage.DeliveryAmbiguous, storage.DeliveryFailed} {
 			t.Run(album+"/"+string(state), func(t *testing.T) {
@@ -72,28 +76,20 @@ func TestCurrencyWordingUpgradeNeverResendsHistoricalText(t *testing.T) {
 				s := h.saved(1, album)
 				must(t, h.r.Reconcile(ctx))
 				must(t, h.r.WorkOne(ctx, storage.ExtractionJob))
-				w, err := h.r.Store.SourceWork(ctx, s.ID)
-				must(t, err)
-				ss, rs, rid, _, err := h.r.snapshots(ctx, w, storage.InboxEntry{ChatType: "group"})
-				must(t, err)
-				// Seed exactly the pre-upgrade immutable payload, with no new
-				// formatter intent yet. This models rollout over the old ledger.
-				var old storage.Notification
-				for _, a := range notifications.Plan(ss, rs, nil) {
-					if a.Kind != notifications.Reply {
-						continue
-					}
-					a.Text = strings.Replace(a.Text, " EUR (по умолчанию)", " (валюта неизвестна)", 1)
-					a = notifications.NewAction(a)
-					p := intentPayload{Action: a}
-					body, err := json.Marshal(p)
-					must(t, err)
-					old, err = h.r.Store.EnsureNotification(ctx, storage.NotificationIntent{StableKey: stable(p), SourceID: s.ID, ResultAttemptID: rid, ChatID: a.ChatID, MessageID: a.MessageID, Kind: storage.TextNotification, Payload: body})
-					must(t, err)
+				rid := h.job(s, storage.ExtractionJob).ResultAttemptID
+				if rid == nil {
+					t.Fatal("completed extraction result missing")
 				}
-				if old.ID == 0 {
-					t.Fatal("legacy text fixture missing")
-				}
+				// Both single-source and album replies used this payload shape.
+				// Seed it directly, without invoking the current planner.
+				a := notifications.NewAction(notifications.Action{Kind: notifications.Reply,
+					ChatID: s.Key.ChatID, ChatType: "group", MessageID: s.Key.MessageID,
+					SourceID: sourceID(s.ID), ResultID: sourceID(*rid), Text: legacyText})
+				p := intentPayload{Action: a}
+				body, err := json.Marshal(p)
+				must(t, err)
+				old, err := h.r.Store.EnsureNotification(ctx, storage.NotificationIntent{StableKey: stable(p), SourceID: s.ID, ResultAttemptID: rid, ChatID: a.ChatID, MessageID: a.MessageID, Kind: storage.TextNotification, Payload: body})
+				must(t, err)
 				if state != storage.DeliveryPending {
 					attempt, err := h.r.Store.MarkAttempted(ctx, old.ID, h.r.now(), h.r.now().Add(outputWindow))
 					must(t, err)
