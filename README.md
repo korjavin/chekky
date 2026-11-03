@@ -41,7 +41,9 @@ writes, foreign keys on every connection, a five-second busy timeout and immedia
 write transactions. Migrations are checksummed and verified on reopen; changed or
 newer schemas are refused. Keep released migrations append-only.
 
-Tables are `sources`, `attempts`, `telegram_inbox`, `telegram_cursor` and the migration ledger.
+Tables through migration 004 are `sources`, `attempts`, `telegram_inbox`,
+`telegram_cursor`, `receipt_attempts`, `receipt_results`, `active_receipt_results`,
+`source_metadata` and the migration ledger, `schema_migrations`.
 Storage writes go through typed methods; there is no public raw DB handle.
 `RecordSource` stores provenance, capture status and nullable hash/path/size;
 `stored` requires all three. Capture must fsync the actual bytes before recording
@@ -108,6 +110,15 @@ cannot skip the committed source: startup resumes its inbox entry using the
 original file ID. Redelivery reuses the occurrence and cannot edit provenance.
 Recovery runs before polling, and captures use `BlobStore.Capture`; a recovered
 stored source must pass `VerifiedSource` before its inbox outcome becomes captured.
+
+Migration 004 adds private, immutable `source_metadata` snapshots of supplied
+`from` IDs/profile fields, `sender_chat` and typed `forward_origin`. Each NEW
+supported source, its metadata and inbox intent commit with the cursor in one
+transaction. `sender_chat` identifies the actual sender and takes precedence over
+compatibility `from`; missing sender identities remain explicitly unknown.
+Pre-004 sources remain historical unknown, with no backfill. Sender metadata is
+kept out of `Source`, capture journals and their fingerprints, model inputs,
+Telegram output, logs and R2 object keys.
 
 The hosted Bot API download ceiling is conservatively 20,000,000 bytes. Declared
 size and `getFile` size are checked before fetching; the body is bounded to that
