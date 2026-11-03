@@ -11,6 +11,7 @@ import (
 	_ "time/tzdata"
 
 	"github.com/korjavin/chekky/internal/contracts"
+	"github.com/korjavin/chekky/internal/currency"
 	"github.com/korjavin/chekky/internal/extraction/haiku"
 )
 
@@ -58,10 +59,12 @@ func OriginalReceiptInput(source contracts.Source, original []byte) (haiku.Input
 
 // ReceiptSummary is the .7 reply boundary. Counts mean accepted named rows read,
 // never exhaustive item count. All values are tentative machine predictions.
-// Currency alone is not useful. No missing amount/currency is defaulted.
+// Currency alone is not useful. Headers remain nullable extraction evidence;
+// EffectiveCurrency is derived only for useful results, never persisted evidence.
 type ReceiptSummary struct {
 	Status                string               `json:"status"`
 	Headers               haiku.ReceiptHeaders `json:"headers"`
+	EffectiveCurrency     *currency.Effective  `json:"effective_currency"`
 	AcceptedItems         int                  `json:"accepted_items"`
 	QuarantinedItems      int                  `json:"quarantined_items"`
 	QuarantinedHeaders    int                  `json:"quarantined_headers"`
@@ -78,6 +81,10 @@ func SummarizeReceipt(r haiku.ReceiptResult) ReceiptSummary {
 	summary := ReceiptSummary{Status: r.Status, Headers: r.Headers, AcceptedItems: len(r.Rows), QuarantinedItems: len(r.Rejected),
 		QuarantinedHeaders: len(r.RejectedHeaders), Useful: r.Useful(), StructuralValid: r.StructuralValid, ModelReportedComplete: r.ReportedComplete,
 		InputCoverage: r.Provenance.Coverage, Quality: r.Quality, Failure: r.Failure}
+	if summary.Useful {
+		effective := currency.Resolve(r.Headers.Currency)
+		summary.EffectiveCurrency = &effective
+	}
 	counts := map[string]int{}
 	for _, row := range r.Rows {
 		if row.Category != "other" {

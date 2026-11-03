@@ -6,16 +6,143 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/korjavin/chekky/internal/contracts"
+	"github.com/korjavin/chekky/internal/currency"
 	"github.com/korjavin/chekky/internal/extraction/haiku"
 	"github.com/korjavin/chekky/internal/notifications"
 	"github.com/korjavin/chekky/internal/storage"
 	"github.com/korjavin/chekky/internal/telegram"
 )
+
+func TestCurrencyPolicyThroughCommittedJobAndSnapshot(t *testing.T) {
+	for _, raw := range []string{"null", `"€"`, `"EUR"`, `"USD"`, `"GBP"`} {
+		t.Run(raw, func(t *testing.T) {
+			h := setup(t)
+			ctx := context.Background()
+			h.fixture = fixtureWithReceipt(t, h.fixture, `{"complete":false,"merchant":null,"date":null,"total":"12.3000","currency":`+raw+`,"rows":[]}`)
+			s := h.saved(1, "")
+			must(t, h.r.Reconcile(ctx))
+			must(t, h.r.WorkOne(ctx, storage.ExtractionJob))
+			record, err := h.r.Store.JobReceiptResult(ctx, h.job(s, storage.ExtractionJob).ID)
+			must(t, err)
+			want := currency.Effective{Code: "EUR", Provenance: currency.Defaulted}
+			if raw != "null" && raw != `"€"` {
+				must(t, json.Unmarshal([]byte(raw), &want.Code))
+				want.Provenance = currency.Extracted
+			}
+			if record.Summary.EffectiveCurrency == nil || *record.Summary.EffectiveCurrency != want {
+				t.Fatal("job lost effective currency provenance")
+			}
+			if want.Provenance == currency.Defaulted && record.Result.Headers.Currency != nil {
+				t.Fatal("fallback changed extraction evidence")
+			}
+			if raw == `"€"` && len(record.Result.RejectedHeaders) != 1 {
+				t.Fatal("currency quarantine lost")
+			}
+			must(t, h.r.PlanOutput(ctx))
+			texts := h.texts()
+			if len(texts) != 1 {
+				t.Fatal("missing useful total reply")
+			}
+			var payload intentPayload
+			must(t, json.Unmarshal(texts[0].Intent.Payload, &payload))
+			wantText := "сумма 12,3000 " + want.Code
+			if want.Provenance == currency.Defaulted {
+				wantText += " (по умолчанию)"
+			}
+			if !strings.Contains(payload.Action.Text, wantText) || (strings.Contains(payload.Action.Text, "по умолчанию") != (want.Provenance == currency.Defaulted)) || utf8.RuneCountInString(payload.Action.Text) > notifications.MaxTextRunes || !payload.Action.Valid() {
+				t.Fatal("wrong or unbounded formatted currency")
+			}
+		})
+	}
+}
+
+func TestCurrencyWordingUpgradeNeverResendsHistoricalText(t *testing.T) {
+	for _, album := range []string{"", "album"} {
+		for _, state := range []storage.DeliveryState{storage.DeliveryPending, storage.DeliveryAttempted, storage.DeliverySent, storage.DeliveryAmbiguous, storage.DeliveryFailed} {
+			t.Run(album+"/"+string(state), func(t *testing.T) {
+				h := setup(t)
+				ctx := context.Background()
+				s := h.saved(1, album)
+				must(t, h.r.Reconcile(ctx))
+				must(t, h.r.WorkOne(ctx, storage.ExtractionJob))
+				w, err := h.r.Store.SourceWork(ctx, s.ID)
+				must(t, err)
+				ss, rs, rid, _, err := h.r.snapshots(ctx, w, storage.InboxEntry{ChatType: "group"})
+				must(t, err)
+				// Seed exactly the pre-upgrade immutable payload, with no new
+				// formatter intent yet. This models rollout over the old ledger.
+				var old storage.Notification
+				for _, a := range notifications.Plan(ss, rs, nil) {
+					if a.Kind != notifications.Reply {
+						continue
+					}
+					a.Text = strings.Replace(a.Text, " EUR (по умолчанию)", " (валюта неизвестна)", 1)
+					a = notifications.NewAction(a)
+					p := intentPayload{Action: a}
+					body, err := json.Marshal(p)
+					must(t, err)
+					old, err = h.r.Store.EnsureNotification(ctx, storage.NotificationIntent{StableKey: stable(p), SourceID: s.ID, ResultAttemptID: rid, ChatID: a.ChatID, MessageID: a.MessageID, Kind: storage.TextNotification, Payload: body})
+					must(t, err)
+				}
+				if old.ID == 0 {
+					t.Fatal("legacy text fixture missing")
+				}
+				if state != storage.DeliveryPending {
+					attempt, err := h.r.Store.MarkAttempted(ctx, old.ID, h.r.now(), h.r.now().Add(outputWindow))
+					must(t, err)
+					if state != storage.DeliveryAttempted {
+						reason := storage.DeliveryReasonSent
+						if state == storage.DeliveryAmbiguous {
+							reason = storage.DeliveryReasonUnknown
+						}
+						if state == storage.DeliveryFailed {
+							reason = storage.DeliveryReasonUnavailable
+						}
+						must(t, h.r.Store.RecordOutcome(ctx, attempt, storage.DeliveryOutcome{State: state, Reason: reason, NextAt: h.r.now().Add(time.Minute)}, h.r.now()))
+					}
+				}
+				before, err := h.r.Store.Notification(ctx, old.ID)
+				must(t, err)
+				h.restart()
+				h.advance(time.Hour)
+				sent := 0
+				h.r.Sender = senderFunc(func(_ context.Context, a notifications.Action, _ telegram.Gate) telegram.OutputOutcome {
+					if a.Kind == notifications.Reply {
+						sent++
+						if !strings.Contains(a.Text, "EUR (по умолчанию)") {
+							t.Error("obsolete queued text sent")
+						}
+					}
+					return telegram.OutputOutcome{Status: telegram.OutputSent}
+				})
+				must(t, h.r.PlanOutput(ctx))
+				must(t, h.r.Deliver(ctx))
+				h.restart()
+				h.advance(time.Hour)
+				must(t, h.r.Deliver(ctx))
+				want := 0
+				if state == storage.DeliveryPending {
+					want = 1
+				}
+				if sent != want || h.providerCalls.Load() != 1 || len(h.texts()) != 0 {
+					t.Fatal("upgrade duplicated text or reran provider")
+				}
+				after, err := h.r.Store.Notification(ctx, old.ID)
+				must(t, err)
+				if state != storage.DeliveryPending && !reflect.DeepEqual(before, after) {
+					t.Fatal("historical attempt/outcome changed")
+				}
+			})
+		}
+	}
+}
 
 func TestTextSuppressedAfterPreflight429AndReactionRetries(t *testing.T) {
 	h := setup(t)

@@ -18,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/korjavin/chekky/internal/currency"
 	"github.com/korjavin/chekky/internal/extraction"
 	"github.com/korjavin/chekky/internal/extraction/haiku"
 )
@@ -30,6 +31,63 @@ const receiptRow = `{"ordinal":1,"image_index":1,"name":"Synthetic apples","quan
 const receiptNulls = `"merchant":null,"date":null,"total":null,"currency":null`
 
 var receiptMessageSequence atomic.Int64
+
+func TestEffectiveCurrencyReopenAndLaterExtractionPreserveEvidence(t *testing.T) {
+	for _, rawCurrency := range []string{"null", `"€"`} {
+		t.Run(rawCurrency, func(t *testing.T) {
+			ctx, dir := context.Background(), t.TempDir()
+			s := openTest(t, dir)
+			sourceID, in := storedReceiptFixture(t, s, dir)
+			a, err := s.BeginReceiptAttempt(ctx, sourceID, "fallback")
+			if err != nil {
+				t.Fatal(err)
+			}
+			headers := `"merchant":null,"date":null,"total":"12.3000","currency":` + rawCurrency
+			result := receiptResultFixture(t, in, headers, "", false, 200, "end_turn")
+			before, err := s.FinishReceiptAttempt(ctx, a.ID, result)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if rawCurrency != "null" && (len(result.RejectedHeaders) != 1 || string(result.RejectedHeaders[0].Raw) != rawCurrency) {
+				t.Fatal("invalid currency quarantine lost")
+			}
+			if err = s.Close(); err != nil {
+				t.Fatal(err)
+			}
+			s = openTest(t, dir)
+			after, err := s.ReceiptResult(ctx, a.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			// The adapter's private write seal is intentionally absent on read.
+			beforeJSON, _ := json.Marshal(before)
+			afterJSON, _ := json.Marshal(after)
+			if !bytes.Equal(beforeJSON, afterJSON) || after.Result.Headers.Currency != nil || after.Summary.EffectiveCurrency == nil || *after.Summary.EffectiveCurrency != (currency.Effective{Code: "EUR", Provenance: currency.Defaulted}) {
+				t.Fatal("reopen changed evidence/hash or lost derived provenance")
+			}
+			var storedCurrency *string
+			if err = s.db.QueryRow(`SELECT currency FROM receipt_results WHERE attempt_id=?`, a.ID).Scan(&storedCurrency); err != nil || storedCurrency != nil {
+				t.Fatal("fallback persisted as extracted currency", err)
+			}
+			later, err := s.BeginReceiptAttempt(ctx, sourceID, "real-currency")
+			if err != nil {
+				t.Fatal(err)
+			}
+			result = receiptResultFixture(t, in, `"merchant":null,"date":null,"total":"12.3000","currency":"USD"`, "", false, 200, "end_turn")
+			if _, err = s.FinishReceiptAttempt(ctx, later.ID, result); err != nil {
+				t.Fatal(err)
+			}
+			active, err := s.ActiveReceiptResult(ctx, sourceID)
+			if err != nil || active.Attempt.ID != later.ID || active.Summary.EffectiveCurrency == nil || *active.Summary.EffectiveCurrency != (currency.Effective{Code: "USD", Provenance: currency.Extracted}) {
+				t.Fatal("later extracted currency did not win", err)
+			}
+			old, err := s.ReceiptResult(ctx, a.ID)
+			if err != nil || !reflect.DeepEqual(after, old) {
+				t.Fatal("later result mutated old raw/hash/quarantine evidence", err)
+			}
+		})
+	}
+}
 
 func storedReceiptFixture(t *testing.T, s *Store, dir string) (int64, haiku.Input) {
 	t.Helper()

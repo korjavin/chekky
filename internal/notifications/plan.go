@@ -11,6 +11,8 @@ import (
 	"time"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/korjavin/chekky/internal/currency"
 )
 
 const (
@@ -269,10 +271,10 @@ func replyText(s SourceSnapshot, r ResultSnapshot) string {
 	}
 	if exactDecimal.MatchString(r.total) {
 		amount := "сумма " + strings.ReplaceAll(r.total, ".", ",")
-		if currencyCode.MatchString(r.currency) {
-			amount += " " + r.currency
-		} else {
-			amount += " (валюта неизвестна)"
+		effective := currency.Resolve(&r.currency)
+		amount += " " + effective.Code
+		if effective.Provenance == currency.Defaulted {
+			amount += " (по умолчанию)"
 		}
 		parts = append(parts, amount)
 	} else if currencyCode.MatchString(r.currency) {

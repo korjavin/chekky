@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/korjavin/chekky/internal/contracts"
@@ -140,6 +141,21 @@ func (r *Runtime) ensure(ctx context.Context, p planned) (storage.Notification, 
 		return storage.Notification{}, ErrRuntime
 	}
 	a := p.payload.Action
+	// Currency wording changed without changing extraction/result versions.
+	// Honor any old text attempt (sent, ambiguous, failed or interrupted) before
+	// creating a new content identity. Never rewrite its payload or reset it.
+	if a.Kind == notifications.Reply && strings.Contains(a.Text, " EUR (по умолчанию)") {
+		legacy := p.payload
+		legacy.Action.Text = strings.Replace(a.Text, " EUR (по умолчанию)", " (валюта неизвестна)", 1)
+		legacy.Action = notifications.NewAction(legacy.Action)
+		old, err := r.Store.NotificationByKey(ctx, stable(legacy))
+		if err != nil {
+			return storage.Notification{}, err
+		}
+		if old != nil && old.AttemptedAt != nil {
+			return *old, nil
+		}
+	}
 	body, err := json.Marshal(p.payload)
 	if err != nil {
 		return storage.Notification{}, ErrRuntime

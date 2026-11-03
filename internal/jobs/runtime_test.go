@@ -266,7 +266,7 @@ func TestIngressToIndependentJobsAndRealSender(t *testing.T) {
 	}
 	var payload intentPayload
 	must(t, json.Unmarshal(texts[0].Intent.Payload, &payload))
-	if strings.Contains(payload.Action.Text, "EUR") || strings.Contains(payload.Action.Text, "Private") || !strings.Contains(payload.Action.Text, "1") {
+	if !strings.Contains(payload.Action.Text, "сумма 1,200 EUR (по умолчанию)") || strings.Contains(payload.Action.Text, "Private") || !strings.Contains(payload.Action.Text, "позиций: 1") {
 		t.Fatal("dishonest summary")
 	}
 	// Exercise the actual Sender/getChat preflight and real ledger gate. Only
