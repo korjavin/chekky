@@ -27,9 +27,12 @@ import (
 	"github.com/korjavin/chekky/internal/telegram"
 )
 
-type liveGate struct{ revoked atomic.Bool }
+type liveGate struct {
+	revoked atomic.Bool
+	calls   atomic.Int64
+}
 
-func (g *liveGate) Allows(id int64) bool { return id == -123 && !g.revoked.Load() }
+func (g *liveGate) Allows(id int64) bool { g.calls.Add(1); return id == -123 && !g.revoked.Load() }
 
 type tripFunc func(*http.Request) (*http.Response, error)
 

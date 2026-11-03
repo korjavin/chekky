@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/korjavin/chekky/internal/contracts"
 	"github.com/korjavin/chekky/internal/notifications"
 	"github.com/korjavin/chekky/internal/storage"
 	"github.com/korjavin/chekky/internal/telegram"
@@ -283,17 +284,18 @@ func resultReference(a notifications.Action, id *int64) *int64 {
 func (r *Runtime) PlanOutput(ctx context.Context) error { _, err := r.desired(ctx); return err }
 
 func (r *Runtime) Deliver(ctx context.Context) error {
+	// Plan the historical set once per pass. Immediately before each send,
+	// revalidate only its current source/album and the current authorization.
+	current, err := r.desired(ctx)
+	if err != nil {
+		return err
+	}
 	due, err := r.Store.DueNotifications(ctx, r.now(), 100)
 	if err != nil {
 		return err
 	}
 	for _, n := range due {
 		if err := ctx.Err(); err != nil {
-			return err
-		}
-		// Refresh immediately before dispatch, including after each network call.
-		current, err := r.desired(ctx)
-		if err != nil {
 			return err
 		}
 		var p intentPayload
@@ -314,7 +316,12 @@ func (r *Runtime) Deliver(ctx context.Context) error {
 		_, wanted := current[n.Intent.StableKey]
 		if n.Intent.CaptureFailure != "" {
 			wanted = true
-		} // atomic ledger eligibility gate below
+		} else if wanted {
+			wanted, err = r.currentIntent(ctx, p, s)
+			if err != nil {
+				return err
+			}
+		} // capture failures use the atomic ledger eligibility gate below
 		if wanted && p.AlbumState != "" {
 			ready := true
 			if len(p.After) > 0 {
@@ -368,6 +375,47 @@ func (r *Runtime) Deliver(ctx context.Context) error {
 	}
 	return nil
 }
+
+// currentIntent never rescans unrelated historical sources or writes intents.
+// This closes changes during a previous Send without O(due * all sources) work.
+func (r *Runtime) currentIntent(ctx context.Context, p intentPayload, s contracts.Source) (bool, error) {
+	if p.AlbumState != "" {
+		if s.MediaGroupID == nil || *s.MediaGroupID == "" {
+			return false, nil
+		}
+		album, err := r.Store.KnownAlbum(ctx, s.Key.ChatID, *s.MediaGroupID)
+		if err != nil {
+			return false, err
+		}
+		var states []string
+		for _, w := range album.Members {
+			if !r.authorized(w.Source) {
+				return false, nil
+			}
+			_, _, _, evidence, err := r.snapshots(ctx, w, storage.InboxEntry{})
+			if err != nil {
+				return false, err
+			}
+			states = append(states, sourceID(w.Source.ID)+":"+w.Source.Status+":"+evidence)
+		}
+		return identity(states) == p.AlbumState, nil
+	}
+	w, err := r.Store.SourceWork(ctx, s.ID)
+	if err != nil {
+		return false, err
+	}
+	ss, rs, _, _, err := r.snapshots(ctx, w, storage.InboxEntry{ChatType: p.Action.ChatType})
+	if err != nil {
+		return false, err
+	}
+	for _, a := range notifications.Plan(ss, rs, nil) {
+		if a.ID == p.Action.ID {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 func deliveryOutcome(o telegram.OutputOutcome, attempts int, now time.Time) storage.DeliveryOutcome {
 	delay := backoff(attempts + 1)
 	if o.RetryAfter > delay {
@@ -384,6 +432,9 @@ func deliveryOutcome(o telegram.OutputOutcome, attempts int, now time.Time) stor
 		out.State, out.Reason = storage.DeliveryAmbiguous, storage.DeliveryReasonUnknown
 	case telegram.OutputRejected:
 		out.Reason = storage.DeliveryReasonRejected
+		if attempts+1 >= maxAttempts {
+			out.NextAt = now.AddDate(100, 0, 0)
+		}
 	case telegram.OutputRetryable:
 		if o.RetryAfter > 0 {
 			out.Reason = storage.DeliveryReasonRateLimited

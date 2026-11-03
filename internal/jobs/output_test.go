@@ -257,6 +257,38 @@ func TestTerminalCaptureNoticesThroughRealLedger(t *testing.T) {
 	}
 }
 
+func TestTerminalCaptureNoticeCommitsAttemptAndDoesNotRepeat(t *testing.T) {
+	h := setup(t)
+	ctx := context.Background()
+	s := h.accept(1, "", h.data, "")
+	must(t, h.r.Store.FinishTelegramCapture(ctx, s.ID, "oversize"))
+	must(t, h.r.CaptureSettled(ctx))
+	n := h.texts()[0]
+	sends := 0
+	h.r.Sender = senderFunc(func(ctx context.Context, a notifications.Action, _ telegram.Gate) telegram.OutputOutcome {
+		sends++
+		current, err := h.r.Store.Notification(ctx, n.ID)
+		must(t, err)
+		if current.State != storage.DeliveryAttempted || current.Intent.ResultAttemptID != nil || a.Kind != notifications.Reply {
+			t.Error("failure send bypassed durable attempt")
+		}
+		return telegram.OutputOutcome{Status: telegram.OutputAmbiguous}
+	})
+	must(t, h.r.Deliver(ctx))
+	h.restart()
+	h.advance(time.Hour)
+	must(t, h.r.CaptureSettled(ctx))
+	must(t, h.r.Deliver(ctx))
+	if sends != 1 {
+		t.Fatal("terminal capture text repeated")
+	}
+	w, err := h.r.Store.SourceWork(ctx, s.ID)
+	must(t, err)
+	if len(w.Jobs) != 0 || w.LatestResultAttemptID != nil {
+		t.Fatal("capture notice invented data work/evidence")
+	}
+}
+
 // Reuse the child public fixture envelope, modifying only the synthetic receipt
 // body to verify mapping. Detailed Russian/sanitizer policy stays in child tests.
 func fixtureWithReceipt(t *testing.T, fixture []byte, receipt string) []byte {
@@ -278,6 +310,7 @@ func TestCommittedOutcomeMapping(t *testing.T) {
 		wantState     storage.JobState
 	}{
 		{"header", `{"complete":false,"merchant":"Synthetic","date":null,"total":null,"currency":null,"rows":[]}`, 200, false, true, storage.JobDone},
+		{"image_document", `{"complete":false,"merchant":"Synthetic","date":null,"total":null,"currency":null,"rows":[]}`, 200, false, true, storage.JobDone},
 		{"items", `{"complete":false,"merchant":null,"date":null,"total":null,"currency":null,"rows":[{"ordinal":1,"image_index":1,"name":"Apples","quantity":null,"unit_price":null,"line_total":null,"category":"groceries"}]}`, 200, false, true, storage.JobDone},
 		{"empty", `{"complete":true,"merchant":null,"date":null,"total":null,"currency":null,"rows":[]}`, 200, false, true, storage.JobDone},
 		{"nonuseful_partial", `{"complete":false,"merchant":null,"date":null,"total":null,"currency":null,"rows":[]}`, 200, false, false, storage.JobRetry},
@@ -294,6 +327,8 @@ func TestCommittedOutcomeMapping(t *testing.T) {
 			if tc.pdf {
 				data := []byte("%PDF-1.7 synthetic unsupported")
 				s = h.capture(h.accept(1, "", data, "application/pdf"), data)
+			} else if tc.name == "image_document" {
+				s = h.capture(h.accept(1, "", h.data, "image/jpeg"), h.data)
 			} else {
 				s = h.saved(1, "")
 			}
@@ -351,4 +386,62 @@ type extractorFunc func(context.Context, haiku.Input) (haiku.ReceiptResult, erro
 
 func (f extractorFunc) ExtractReceipt(ctx context.Context, in haiku.Input) (haiku.ReceiptResult, error) {
 	return f(ctx, in)
+}
+
+func TestPermanentReactionRejectionHasBoundedAutomaticAttempts(t *testing.T) {
+	h := setup(t)
+	ctx := context.Background()
+	h.saved(1, "")
+	must(t, h.r.Reconcile(ctx))
+	calls := 0
+	h.r.Sender = senderFunc(func(context.Context, notifications.Action, telegram.Gate) telegram.OutputOutcome {
+		calls++
+		return telegram.OutputOutcome{Status: telegram.OutputRejected, Code: "reaction_unavailable"}
+	})
+	for range maxAttempts + 2 {
+		must(t, h.r.Deliver(ctx))
+		h.advance(24 * time.Hour)
+	}
+	h.restart()
+	must(t, h.r.Deliver(ctx))
+	if calls != maxAttempts {
+		t.Fatal("permanent rejection retried without bound")
+	}
+}
+
+func TestDeliveryDoesNotRescanHistoryPerCandidate(t *testing.T) {
+	h := setup(t)
+	ctx := context.Background()
+	const count = 20
+	for i := 1; i <= count; i++ {
+		h.saved(int64(i), "")
+	}
+	must(t, h.r.Reconcile(ctx))
+	h.gate.calls.Store(0)
+	must(t, h.r.Deliver(ctx))
+	if calls := h.gate.calls.Load(); calls > count*6 {
+		t.Fatalf("history rescanned per candidate: gate checks=%d", calls)
+	}
+}
+
+func TestAlbumChangeDuringPriorSendInvalidatesCachedAggregate(t *testing.T) {
+	h := setup(t)
+	ctx := context.Background()
+	h.saved(1, "album")
+	must(t, h.r.Reconcile(ctx))
+	must(t, h.r.WorkOne(ctx, storage.ExtractionJob))
+	must(t, h.r.PlanOutput(ctx))
+	h.advance(albumQuiet)
+	late := false
+	h.r.Sender = senderFunc(func(_ context.Context, a notifications.Action, _ telegram.Gate) telegram.OutputOutcome {
+		if !late {
+			late = true
+			h.accept(2, "album", h.data, "")
+		}
+		if a.Kind == notifications.Reaction && a.Emoji != "" {
+			t.Error("cached obsolete aggregate escaped current-member check")
+		}
+		return telegram.OutputOutcome{Status: telegram.OutputSent}
+	})
+	must(t, h.r.Deliver(ctx))
 }

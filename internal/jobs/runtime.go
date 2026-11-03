@@ -128,12 +128,7 @@ func (r *Runtime) Run(ctx context.Context, poll func(context.Context) error) err
 			return repeat(ctx, func() error { return r.WorkOne(ctx, storage.ArchiveJob) })
 		},
 		func(ctx context.Context) error {
-			return repeat(ctx, func() error {
-				if err := r.PlanOutput(ctx); err != nil {
-					return err
-				}
-				return r.Deliver(ctx)
-			})
+			return repeat(ctx, func() error { return r.Deliver(ctx) })
 		},
 	}
 	results := make(chan error, len(loops))

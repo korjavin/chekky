@@ -242,7 +242,9 @@ Output persists immutable serialized actions before dispatch, then commits
 attempted, including preflight 429/failure and ambiguous delivery. A notice may
 be missing after a crash or failed preflight; the runtime accepts this limitation
 to avoid spam. Telegram delivery is not exactly once. Idempotent reaction SETs
-retry with future due times and fresh attempt tokens. Sender checks current
+retry with future due times and fresh attempt tokens. Permanently rejected
+actions get at most five automatic attempts, then a long durable defer; transient
+retryable failures keep bounded backoff. Sender checks current
 group type/available reactions and authorization before each network call.
 Unavailable emoji never causes success fallback text.
 
@@ -250,7 +252,9 @@ Album documents receive independent quoted replies. Aggregate reactions include
 all known persisted members, including pending/failed members. Every changed
 canonical member/result state persists ordered clears on stored members before
 recomputing after two quiet seconds; restart preserves clear dependencies, and
-obsolete queued reactions are rejected before network dispatch. There is no
+obsolete queued reactions are rejected before network dispatch. Output plans the
+historical set once per pass and rechecks only each candidate's current source or
+album before dispatch, so a prior send cannot hide a late member. There is no
 final-album guarantee. Output never blocks capture, extraction or archival.
 
 Synthetic SQLite/fake-service tests cover recovery, partial/empty/unsupported
