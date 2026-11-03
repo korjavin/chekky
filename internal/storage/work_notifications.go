@@ -197,6 +197,7 @@ func (s *Store) Notification(ctx context.Context, id int64) (Notification, error
 }
 
 const notificationEligible = `(state='pending' OR (kind='reaction' AND state IN ('attempted','failed','ambiguous'))) AND next_at<=?`
+const notificationFailureEligible = `(capture_failure='' OR EXISTS(SELECT 1 FROM sources s JOIN telegram_inbox i ON i.source_id=s.id WHERE s.id=work_notifications.source_id AND s.status IN ('pending','save_failed') AND i.outcome=work_notifications.capture_failure AND (i.outcome='oversize' OR (i.outcome='fetch_failed' AND i.fetch_attempts>=?))))`
 
 // DueNotifications only enumerates candidates. MarkAttempted is the atomic
 // gate; enumeration never authorizes delivery. Text leaves this set permanently
@@ -205,7 +206,7 @@ func (s *Store) DueNotifications(ctx context.Context, now time.Time, limit int) 
 	if !validWorkTime(now) || limit < 1 || limit > 1000 {
 		return nil, ErrWorkInvalid
 	}
-	rows, e := s.db.QueryContext(ctx, `SELECT `+notificationColumns+` FROM work_notifications WHERE `+notificationEligible+` ORDER BY next_at,id LIMIT ?`, now.UnixMicro(), limit)
+	rows, e := s.db.QueryContext(ctx, `SELECT `+notificationColumns+` FROM work_notifications WHERE `+notificationEligible+` AND `+notificationFailureEligible+` ORDER BY next_at,id LIMIT ?`, now.UnixMicro(), MaxFetchAttempts, limit)
 	if e != nil {
 		return nil, ErrLedger
 	}
@@ -238,7 +239,7 @@ func (s *Store) MarkAttempted(ctx context.Context, id int64, now, retryAfter tim
 	}
 	// A source may have been recovered after intent creation. Suppress a stale
 	// not-saved notice atomically with the usual pre-send gate; never reset it.
-	e = changed(tx.ExecContext(ctx, `UPDATE work_notifications SET state='attempted',attempts=attempts+1,token=?,attempted_at=?,next_at=?,reason='' WHERE id=? AND `+notificationEligible+` AND (capture_failure='' OR EXISTS(SELECT 1 FROM sources s JOIN telegram_inbox i ON i.source_id=s.id WHERE s.id=work_notifications.source_id AND s.status IN ('pending','save_failed') AND i.outcome=work_notifications.capture_failure AND (i.outcome='oversize' OR (i.outcome='fetch_failed' AND i.fetch_attempts>=?))))`, token, now.UnixMicro(), retryAfter.UnixMicro(), id, now.UnixMicro(), MaxFetchAttempts))
+	e = changed(tx.ExecContext(ctx, `UPDATE work_notifications SET state='attempted',attempts=attempts+1,token=?,attempted_at=?,next_at=?,reason='' WHERE id=? AND `+notificationEligible+` AND `+notificationFailureEligible, token, now.UnixMicro(), retryAfter.UnixMicro(), id, now.UnixMicro(), MaxFetchAttempts))
 	if e == ErrStaleClaim {
 		return DeliveryAttempt{}, ErrNotificationSuppressed
 	}

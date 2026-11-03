@@ -233,6 +233,9 @@ func TestWorkCaptureFailureRecoverySuppressesStaleNotSavedText(t *testing.T) {
 			if _, e = s.MarkAttempted(ctx, n.ID, workNow, workNow.Add(time.Minute)); e != ErrNotificationSuppressed {
 				t.Fatal("stale failure sent", e)
 			}
+			if due, e := s.DueNotifications(ctx, workNow, 1); e != nil || len(due) != 0 {
+				t.Fatal("stale failure occupies bounded due set", due, e)
+			}
 			saved, e := s.Notification(ctx, n.ID)
 			if e != nil || saved.State != DeliveryPending || saved.Attempts != 0 || saved.Token != "" {
 				t.Fatal("recheck mutated intent", saved, e)

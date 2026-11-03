@@ -144,7 +144,9 @@ fetch attempts, source state or delivery suppression. Failure eligibility is
 checked within ensure's transaction AND atomically in MarkAttempted; a newly
 stored source or changed inbox outcome suppresses a stale not-saved notice with
 ErrNotificationSuppressed at the send gate (ensure returns ErrWorkEvidence).
-DueNotifications remains candidate enumeration; a candidate never authorizes a
+DueNotifications excludes failure notices whose evidence no longer qualifies,
+so stale failure intents cannot crowd out valid bounded candidates. It remains
+candidate enumeration; a candidate never authorizes a
 send without successful MarkAttempted and the caller's current allowlist check.
 The exception cannot create extraction/archive jobs or results for unstored
 sources, manufacture original bytes/hash or signal a successful save. Its text
