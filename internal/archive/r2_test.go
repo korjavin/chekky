@@ -48,6 +48,7 @@ type fakeR2 struct {
 	objects              map[string][]byte
 	requests             []string
 	putStatus, getStatus int
+	putCode, getCode     string
 	losePutReply         bool
 	interruptGet         bool
 	stallGet             bool
@@ -72,6 +73,7 @@ func (f *fakeR2) serve(t *testing.T, w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
 	f.requests = append(f.requests, r.Method+" "+r.URL.Path)
 	putStatus, getStatus, losePutReply, interruptGet, stallGet := f.putStatus, f.getStatus, f.losePutReply, f.interruptGet, f.stallGet
+	putCode, getCode := f.putCode, f.getCode
 	stallGetHeaders := f.stallGetHeaders
 	f.mu.Unlock()
 	if r.Host != strings.TrimPrefix(testEndpoint, "https://") {
@@ -83,10 +85,20 @@ func (f *fakeR2) serve(t *testing.T, w http.ResponseWriter, r *http.Request) {
 	if strings.Contains(r.URL.String(), "private-provenance") || r.Header.Get("X-Amz-Acl") != "" || r.Header.Get("X-Amz-Meta-Sha256") != "" || r.Header.Get("X-Amz-Security-Token") != "" {
 		t.Error("unexpected provenance, public ACL, invented checksum metadata or session token")
 	}
-	writeError := func(status int) {
+	writeError := func(status int, code string) {
+		if code == "" {
+			code = map[int]string{
+				301: "PermanentRedirect", 400: "InvalidRequest", 401: "Unauthorized", 403: "AccessDenied",
+				404: "NoSuchKey", 408: "RequestTimeout", 409: "ConditionalRequestConflict",
+				412: "PreconditionFailed", 429: "TooManyRequests", 500: "InternalError", 503: "ServiceUnavailable",
+			}[status]
+			if status == 404 && r.Method == http.MethodPut {
+				code = "NoSuchBucket"
+			}
+		}
 		w.Header().Set("Content-Type", "application/xml")
 		w.WriteHeader(status)
-		fmt.Fprint(w, `<Error><Code>Injected</Code><Message>synthetic-secret https://sensitive.invalid/?X-Amz-Signature=synthetic-signature</Message></Error>`)
+		fmt.Fprintf(w, `<?xml version="1.0" encoding="UTF-8"?><Error><Code>%s</Code><Message>synthetic-secret https://sensitive.invalid/?X-Amz-Signature=synthetic-signature</Message></Error>`, code)
 	}
 	switch r.Method {
 	case http.MethodPut:
@@ -97,7 +109,7 @@ func (f *fakeR2) serve(t *testing.T, w http.ResponseWriter, r *http.Request) {
 			t.Error("unexpected content type")
 		}
 		if putStatus != 0 {
-			writeError(putStatus)
+			writeError(putStatus, putCode)
 			return
 		}
 		data, err := io.ReadAll(r.Body)
@@ -125,7 +137,7 @@ func (f *fakeR2) serve(t *testing.T, w http.ResponseWriter, r *http.Request) {
 		}
 		f.mu.Unlock()
 		if exists {
-			writeError(http.StatusPreconditionFailed)
+			writeError(http.StatusPreconditionFailed, "PreconditionFailed")
 			return
 		}
 		if losePutReply {
@@ -140,7 +152,7 @@ func (f *fakeR2) serve(t *testing.T, w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if getStatus != 0 {
-			writeError(getStatus)
+			writeError(getStatus, getCode)
 			return
 		}
 		f.mu.Lock()
@@ -148,7 +160,7 @@ func (f *fakeR2) serve(t *testing.T, w http.ResponseWriter, r *http.Request) {
 		data = append([]byte(nil), data...)
 		f.mu.Unlock()
 		if !exists {
-			writeError(http.StatusNotFound)
+			writeError(http.StatusNotFound, "NoSuchKey")
 			return
 		}
 		w.Header().Set("ETag", `"untrusted-etag"`)
@@ -350,6 +362,9 @@ func TestHTTPClassificationAndRedaction(t *testing.T) {
 				if status == 404 || status == 408 || status == 409 || status == 412 || status == 429 || status >= 500 {
 					kind = Retryable
 				}
+				if stage == "put" && status == 404 {
+					kind = Configuration
+				}
 				failure := assertKind(t, err, kind)
 				assertUnverified(t, receipt)
 				// Retryable/conditional PUT failures attempt reconciliation; the
@@ -368,6 +383,99 @@ func TestHTTPClassificationAndRedaction(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// These XML codes/statuses follow the R2 S3 error contract, rather than generic
+// HTTP-only fakes: https://developers.cloudflare.com/r2/api/error-codes/ . The
+// real SDK must deserialize smithy.APIError before the adapter classifies it.
+func TestR2TransientUploadErrorCodes(t *testing.T) {
+	for _, code := range []string{"ClientDisconnect", "IncompleteBody"} {
+		for _, present := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/present=%t", code, present), func(t *testing.T) {
+				data := []byte("synthetic uncertain upload XML contract")
+				source := captured(data)
+				key := "/synthetic-private/originals/v1/sha256/" + (*source.SHA256)[:2] + "/" + *source.SHA256
+				fake := &fakeR2{putStatus: 400, putCode: code, objects: map[string][]byte{}}
+				if present {
+					fake.objects[key] = append([]byte(nil), data...)
+				}
+				r := testR2(t, testConfig(), fake)
+				parent, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				defer cancel()
+				receipt, err := r.Archive(parent, source, bytes.NewReader(data))
+				if parent.Err() != nil {
+					t.Fatal("test requires a still-live caller context")
+				}
+				if present {
+					if err != nil || receipt.State != Verified || receipt.VerifiedAt.IsZero() {
+						t.Fatalf("failed safe reconciliation: %+v %v", receipt, err)
+					}
+				} else {
+					failure := assertKind(t, err, Retryable)
+					assertUnverified(t, receipt)
+					if failure.Stage != "verify" || failure.HTTPStatus != 404 {
+						t.Fatalf("absent key must remain pending: %+v", failure)
+					}
+				}
+				calls := fake.calls()
+				if receipt.PutOutcome != Unknown || len(calls) != 2 || !strings.HasPrefix(calls[0], "PUT ") || !strings.HasPrefix(calls[1], "GET ") {
+					t.Fatalf("wrong reconciliation bound/state: %+v %v", receipt, calls)
+				}
+			})
+		}
+	}
+}
+
+func TestR2PermanentUploadErrorCodes(t *testing.T) {
+	for _, code := range []string{"InvalidRequest", "InvalidBucketName", "InvalidDigest", "BadDigest", "UnrecognizedRequestError"} {
+		t.Run(code, func(t *testing.T) {
+			fake := &fakeR2{putStatus: 400, putCode: code}
+			r := testR2(t, testConfig(), fake)
+			data := []byte("synthetic permanent upload XML contract")
+			receipt, err := r.Archive(context.Background(), captured(data), bytes.NewReader(data))
+			kind := Configuration
+			if code == "BadDigest" {
+				kind = InvalidSource
+			}
+			failure := assertKind(t, err, kind)
+			assertUnverified(t, receipt)
+			if failure.Stage != "put" || failure.HTTPStatus != 400 || len(fake.calls()) != 1 {
+				t.Fatalf("permanent request error reconciled/retried: %+v %v", failure, fake.calls())
+			}
+		})
+	}
+}
+
+func TestR2BucketAndKeyAbsenceXML(t *testing.T) {
+	for _, tc := range []struct {
+		stage, code string
+		kind        Kind
+		calls       int
+	}{
+		{"put", "NoSuchBucket", Configuration, 1},
+		{"verify", "NoSuchBucket", Configuration, 2},
+		{"verify", "NoSuchKey", Retryable, 2},
+	} {
+		t.Run(tc.stage+"/"+tc.code, func(t *testing.T) {
+			fake := &fakeR2{}
+			if tc.stage == "put" {
+				fake.putStatus, fake.putCode = 404, tc.code
+			} else {
+				fake.getStatus, fake.getCode = 404, tc.code
+			}
+			r := testR2(t, testConfig(), fake)
+			data := []byte("synthetic missing bucket versus pending object")
+			receipt, err := r.Archive(context.Background(), captured(data), bytes.NewReader(data))
+			failure := assertKind(t, err, tc.kind)
+			assertUnverified(t, receipt)
+			if failure.Stage != tc.stage || failure.HTTPStatus != 404 || len(fake.calls()) != tc.calls {
+				t.Fatalf("bucket/key classification or call count: %+v %v", failure, fake.calls())
+			}
+			if tc.stage == "put" && receipt.PutOutcome != Unknown || tc.stage == "verify" && receipt.PutOutcome != Created {
+				t.Fatalf("lost PUT outcome: %+v", receipt)
+			}
+		})
 	}
 }
 
@@ -701,8 +809,14 @@ func TestFinalEndpointGuard(t *testing.T) {
 
 func TestArchiveDoesNotChangeSourceProvenance(t *testing.T) {
 	data := []byte("synthetic untouched provenance")
-	source := captured(data)
-	before := source
+	newSource := func() contracts.Source {
+		source := captured(data)
+		group, mime := "synthetic-album", "image/jpeg"
+		source.MediaGroupID, source.MIMEType = &group, &mime
+		return source
+	}
+	source := newSource()
+	before := newSource() // Independent allocations for every pointed-to value.
 	r := testR2(t, testConfig(), &fakeR2{})
 	_, err := r.Archive(context.Background(), source, bytes.NewReader(data))
 	if err != nil {
@@ -710,5 +824,22 @@ func TestArchiveDoesNotChangeSourceProvenance(t *testing.T) {
 	}
 	if !reflect.DeepEqual(before, source) {
 		t.Fatal("rewrote immutable capture provenance")
+	}
+	// Demonstrate that this snapshot/comparison detects mutations through every
+	// pointer, the only caller-visible mutations possible from a by-value Source.
+	for name, mutate := range map[string]func(*contracts.Source){
+		"sha256":    func(s *contracts.Source) { *s.SHA256 = "mutated" },
+		"blob_path": func(s *contracts.Source) { *s.BlobPath = "mutated" },
+		"size":      func(s *contracts.Source) { *s.ByteSize++ },
+		"album":     func(s *contracts.Source) { *s.MediaGroupID = "mutated" },
+		"mime":      func(s *contracts.Source) { *s.MIMEType = "mutated" },
+	} {
+		t.Run("detects_pointer_mutation/"+name, func(t *testing.T) {
+			mutated, expected := newSource(), newSource()
+			mutate(&mutated)
+			if reflect.DeepEqual(expected, mutated) {
+				t.Fatal("provenance snapshot failed to detect pointer mutation")
+			}
+		})
 	}
 }

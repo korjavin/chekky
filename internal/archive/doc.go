@@ -1,3 +1,6 @@
+// Package archive backs up verified immutable capture bytes to private R2.
+// It does not discover configuration, persist jobs, or remove local originals.
+//
 // R2 protocol contracts used by the adapter and its synthetic SDK HTTP tests
 // (checked 2026-11-03; these are contract tests, not live R2 verification):
 //
@@ -13,7 +16,7 @@
 //   - https://developers.cloudflare.com/r2/reference/consistency/
 //     describes strong read-after-write consistency and negative reads during
 //     in-flight writes. A failed/ambiguous PUT followed by GET can be reconciled
-//     only by hashing complete matching bytes; a 404 leaves the attempt pending.
+//     only by hashing complete matching bytes; NoSuchKey leaves it pending.
 //   - https://developers.cloudflare.com/r2/examples/aws/aws-sdk-go/
 //     uses AWS Go v2, explicit R2 credentials, region auto and the account S3
 //     endpoint. This implementation constructs options directly, avoiding the
@@ -23,6 +26,11 @@
 //     the final HTTPS account endpoint, disable proxies and refuse redirects.
 //   - https://developers.cloudflare.com/r2/reference/data-location/
 //     specifies the optional eu/fedramp/us jurisdiction label on S3 endpoints.
+//   - https://developers.cloudflare.com/r2/api/error-codes/
+//     specifies S3 XML error codes: HTTP400 ClientDisconnect/IncompleteBody
+//     are retryable upload interruptions, whereas HTTP404 NoSuchBucket needs
+//     configuration repair. NoSuchKey on verification leaves the job pending;
+//     BadDigest means invalid upload bytes, InvalidDigest a malformed request.
 //
 // S3 v1.88.4 is pinned to retain this repository's Go 1.22 build contract:
 // https://github.com/aws/aws-sdk-go-v2/blob/service/s3/v1.88.4/service/s3/go.mod

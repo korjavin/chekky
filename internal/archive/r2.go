@@ -1,5 +1,3 @@
-// Package archive backs up verified immutable capture bytes to private R2.
-// It does not discover configuration, persist jobs, or remove local originals.
 package archive
 
 import (
@@ -297,8 +295,17 @@ func remoteError(parent context.Context, err error, stage string) *Error {
 		}
 	}
 	var apiError smithy.APIError
-	if stage == "put" && failure.HTTPStatus == 400 && errors.As(err, &apiError) && apiError.ErrorCode() == "BadDigest" {
-		failure.Kind = InvalidSource
+	if errors.As(err, &apiError) {
+		// R2's XML code distinguishes upload interruptions from malformed
+		// requests, and missing buckets from pending object keys. See doc.go.
+		switch code := apiError.ErrorCode(); {
+		case failure.HTTPStatus == 404 && code == "NoSuchBucket":
+			failure.Kind = Configuration
+		case failure.HTTPStatus == 400 && (code == "ClientDisconnect" || code == "IncompleteBody"):
+			failure.Kind = Retryable
+		case stage == "put" && failure.HTTPStatus == 400 && code == "BadDigest":
+			failure.Kind = InvalidSource
+		}
 	}
 	// Internal deadlines always remain retryable, whether headers or body
 	// stalled. Only the caller's canceled/deadline context means Canceled.
