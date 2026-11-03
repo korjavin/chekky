@@ -209,6 +209,96 @@ nil; legacy recovery is intentionally absent, so integration must clarify rather
 than guess ownership from usernames, models or nested replies. Never resend a
 historical summary merely to manufacture a mapping.
 
+## Correction interpreter contract (ck-zrg.2)
+
+`haiku.Client.InterpretCorrection(ctx, haiku.CorrectionInput) (haiku.CorrectionResult, error)`
+is a separate text-only operation on the existing configured `claude-haiku-5-5`
+client. Supply `Snapshot: corrections.Snapshot` from `Store.EffectiveReceipt`,
+bounded nonblank UTF-8 `Text` (at most16384 bytes), and `MessageTime: time.Time`
+from the **original correction message's Telegram timestamp**. Source resolution,
+human/group authorization, durable intake, attempts and scheduling belong to .3.
+An unavailable baseline must wait or finish under .1's terminal policy; the
+adapter rejects an absent/invalid baseline before networking. Valid snapshots
+whose effective fields were explicitly cleared remain nullable and usable.
+
+The adapter validates the entire revision, canonical effective fields, unique
+stable item IDs and200-item bound locally, then detaches caller-owned pointers.
+It derives `reference_date` in Europe/Berlin (embedded timezone data, including
+DST), never from the receipt time or worker clock. The model receives only that
+reference date, the human text, current nullable effective merchant/date/total/
+currency/category and ordered items with IDs. Previous user overrides are thereby
+included; private provenance, revision/source/chat/author identities, derived
+currency/spend defaults and original image/PDF bytes are excluded. Receipt and
+human text are untrusted data; no tools, URL/resource fetch, source selection,
+provider switching or original re-extraction is available.
+
+The independently versioned prompt/schema are `CorrectionPromptVersion` and
+`CorrectionSchemaVersion`, both `haiku-correction-v1`; evidence version
+`CorrectionVersion` is `haiku-correction-v1.categories-v1`. The schema requires
+`kind`, `question` and nullable `patch`. A nonnull patch requires all five header
+Fields and `items`; every Field requires exact `present` boolean and nullable
+string `value`. Every item operation requires `kind`, `id` and all five item
+Fields in `patch`. Local validation enforces .1's `Patch.Validate()` plus
+`Patch.ResolveItems()` against the detached snapshot, using validation-only
+temporary IDs for adds. Those IDs are never returned or persisted; storage alone
+assigns durable IDs. One unknown/duplicate/conflicting ID or malformed field
+rejects the entire result; no partial patch escapes. Omission/set/clear retain
+.1's exact meanings, including currency/category clears with no inserted default.
+The prompt permits unambiguous comma-decimal and relative-date normalization,
+maps explicit аптека to health, and forbids inferred values and total arithmetic.
+Ambiguous item references or multiple receipts ask one question; chatter is silent.
+
+`CorrectionResult` is an opaque in-process capability with no public mutable
+fields. Call `result.Checked() (haiku.CorrectionDecision, error)` before using it.
+It returns a fresh deep copy on every call; zero/manufactured/deserialized results
+are rejected, and decoding into an existing result invalidates it. Do not persist
+or reconstruct the capability. The private immutable state binds effective field/
+item evidence and the **original entire** `corrections.Revision`. `SnapshotSHA256`
+hashes the detached effective fields/ordered item IDs; `ReferenceDate` records the
+derived Berlin date. Neither is selected by the model.
+
+| Checked decision | Consumer action in .3 |
+| --- | --- |
+| `Kind="apply"`, nonnil `Patch`, empty `Question`, nil `Failure` | Pass `decision.Revision` and `*decision.Patch` together to `Store.ApplyCorrection`; never replace that token with a fresh read. A revision conflict requires bounded reinterpretation. |
+| `Kind="clarify"`, nil `Patch` | Finish as .1 `clarification` with `Question`: one plain Russian question, at most512 UTF-8 bytes, one final `?`, no links/formatting/controls. |
+| `Kind="no_correction"`, nil `Patch`, empty question | Finish `no_correction`; send nothing. |
+| `Kind="error"`, nil patch, empty question, nonnil `Failure` and returned error | Operator-only handling; use the existing bounded retry policy, never turn provider/validation failure into a user correction error or clarification. |
+
+`CorrectionDecision.Evidence` is neutral `CorrectionEvidence{Version string,
+Raw []byte}`. Map it directly to `storage.InterpretationEvidence`. `Raw` is the
+complete credential-redacted private Messages response, including invalid/error
+responses when bounded; it is **not** the original extraction evidence. It is
+absent for local/network failures or oversized responses. Response reads stop at
+65537 bytes; a response above65536 bytes (also after redaction) fails in full and
+retains no clipped response as complete evidence. Successful decisions always
+retain the full bounded response. Request bodies/credentials are not evidence.
+The returned result is inspectable through `Checked()` even when the operation
+returns an error, so the caller can retain evidence for failed attempts.
+
+All errors are content-free `*haiku.Failure`; codes are fixed local constants.
+`correction_input_snapshot/text/time`, `correction_contract` and
+`correction_result_unvalidated` are nonretryable local/operator failures.
+Shared transport codes preserve extraction's retryability: `transport`,
+`response_read`, `http_rate_limit`, HTTP408/409/5xx, `truncated` and
+`incomplete_stop` are eligible for caller-controlled bounded retry; auth/billing/
+permission/configuration, `refusal`, `response_limit`, JSON/envelope/content and
+schema failures are operator-only/nonretryable. No provider message/URL/key is
+included in an error, and the adapter logs nothing.
+
+There is at most one nonstreaming Messages structured-output call per valid
+attempt, with the existing private no-proxy transport, no redirects, configured
+deadline/output tokens and request cap. The only shared refactor extracts HTTP
+mechanics; original photo/PDF/item prompts, schemas, versions and request/result
+goldens remain unchanged. New response parsing fails closed on duplicate,
+unknown/case-alias keys, excessive nesting, extra output, malformed envelopes,
+refusals and truncation, even when a usable-looking patch is present. Its offline
+fake follows the current official [Messages envelope](https://platform.claude.com/docs/en/api/http/messages/create)
+and [structured-output contract](https://platform.claude.com/docs/en/build-with-claude/structured-outputs).
+Scripted semantic fixtures and real .1 effective-snapshot/apply tests establish
+the boundary, clear/default semantics and revision fencing; they do not prove
+live-model language accuracy. .3 owns runtime wiring, deployment and one real
+correction. This adapter performs no migration, DB write or live provider call.
+
 Original capture requires a persistent local Linux filesystem supporting atomic
 `RENAME_NOREPLACE` and file/directory fsync; unsupported operations fail closed.
 Use one `BlobStore` instance in the single process. Capture streams into an

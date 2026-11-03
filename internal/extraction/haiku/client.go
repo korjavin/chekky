@@ -147,37 +147,13 @@ func (c *Client) extract(ctx context.Context, input Input, instruction string, c
 	if r.Provenance.Document != nil {
 		r.Provenance.Document.WholeOriginalIncluded = true
 	}
-	ctx, cancel := context.WithTimeout(ctx, c.timeout)
-	defer cancel()
-	req, e := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
-	if e != nil {
-		return fail("request", false)
-	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("anthropic-version", APIVersion)
-	req.Header.Set("Authorization", "Bearer "+c.key)
-	resp, e := c.http.Do(req)
-	if e != nil {
-		return fail("transport", true)
-	} // never wrap e: it can include URL/key/body
-	defer resp.Body.Close()
-	r.Provenance.HTTPStatus = resp.StatusCode
-	r.Provenance.RequestID = c.redact(resp.Header.Get("request-id"))
-	raw, e := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes+1))
-	if len(raw) > maxResponseBytes {
-		r.Provenance.ResponseClipped = true
-		raw = raw[:maxResponseBytes]
-	}
-	// Even an upstream error echoing a credential must not persist that value.
-	r.RawResponse = []byte(c.redact(string(raw)))
-	if e != nil {
-		return fail("response_read", true)
-	}
-	if r.Provenance.ResponseClipped {
-		return fail("response_limit", false)
-	}
-	if resp.StatusCode != http.StatusOK {
-		return fail(httpCode(resp.StatusCode), resp.StatusCode == 429 || resp.StatusCode == 408 || resp.StatusCode == 409 || resp.StatusCode >= 500)
+	response := c.sendMessages(ctx, body, maxResponseBytes)
+	r.Provenance.HTTPStatus = response.status
+	r.Provenance.RequestID = response.requestID
+	r.Provenance.ResponseClipped = response.clipped
+	r.RawResponse = response.raw
+	if response.failure != nil {
+		return fail(response.failure.Code, response.failure.Retryable)
 	}
 	var envelope struct {
 		ID          string `json:"id"`
@@ -205,7 +181,7 @@ func (c *Client) extract(ctx context.Context, input Input, instruction string, c
 	if uniqueValue(d) != nil {
 		return fail("response_json", false)
 	}
-	if _, e = d.Token(); e != io.EOF || json.Unmarshal(r.RawResponse, &envelope) != nil {
+	if _, e := d.Token(); e != io.EOF || json.Unmarshal(r.RawResponse, &envelope) != nil {
 		return fail("response_json", false)
 	}
 	r.Provenance.MessageID = envelope.ID
