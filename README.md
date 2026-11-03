@@ -1,263 +1,49 @@
 # chekky
 
-A private receipt-only family Telegram group bot: one Go process, SQLite and
-external-volume originals, deployed with Portainer. Launch extraction uses only
-Anthropic Haiku for nullable headers and accepted items/categories in one call.
-There is no public listener, domain or UI.
+A Telegram bot that collects your family's shopping receipts.
 
-The runtime validates config, acquires a local process lock, recovers and verifies
-originals and pending capture, then runs one Telegram poller and independent
-bounded extraction, private R2 archival and output workers. Local durable capture
-permits ✍; useful persisted extraction permits 👍 and a short tentative Russian
-reply quoting that source. Neither means exhaustive recognition or remote backup.
+Everyone in the family drops receipt photos into one private Telegram group.
+chekky keeps every original, reads what was bought, and builds a record of
+where the money goes, without anyone typing numbers into a spreadsheet.
 
-Build and check with Go 1.22 or later:
+## Who it's for
 
-```sh
-go build ./...
-go test -race ./...
-go vet ./...
-```
+A family (or any small household) that wants to know what it spends on
+groceries, household, personal care and the rest, but won't keep a budget app
+up to date by hand.
 
-Runtime settings are environment variables, validated before storage is opened:
+## How it works
 
-| Setting | Requirement |
-| --- | --- |
-| `CHEKKY_ALLOWED_GROUP_IDS` | Required comma-separated negative int64 Telegram group IDs; empty/invalid input fails closed |
-| `CHEKKY_DATA_DIR` | Absolute existing accessible directory, default `/data`; container deployments require the [approved external mount](docs/deployment.md#external-storage-gate-before-any-stack-creation) |
-| `CHEKKY_MODEL` | `claude-haiku-5-5` (default and only accepted model) |
-| `CHEKKY_TIMEZONE` | `Europe/Berlin` (default and only accepted zone) |
-| `CHEKKY_TELEGRAM_BOT_TOKEN` | Required Bot API token injected through process environment; never logged or written to config files |
-| `CHEKKY_ANTHROPIC_API_KEY` | Required process environment credential for Haiku |
-| `CHEKKY_R2_ENDPOINT` | Required standard HTTPS R2 S3 account endpoint |
-| `CHEKKY_R2_BUCKET` | Required private bucket name |
-| `CHEKKY_R2_ACCESS_KEY_ID` | Required bucket-scoped S3 credential in process environment |
-| `CHEKKY_R2_SECRET_ACCESS_KEY` | Required bucket-scoped S3 secret in process environment |
-| `CHEKKY_R2_PREFIX` | Optional static namespace, without receipt or sender information |
+1. Create a private Telegram group just for receipts and add the bot.
+2. Anyone in the group sends a photo of a receipt, as a normal photo. Albums
+   work; each photo counts as its own receipt.
+3. The bot replies briefly: how many items it found, the total, and the most
+   likely category. If it can't read the photo, it asks you to resend it.
 
-No `CHEKKY_PROVIDER` or CF-AI credential is required. Clairic remains a historical
-probe only. All settings/client construction validate before local side effects.
-Secrets are separate from printable configuration; no `.env` or secret files.
-An unavailable configured directory fails closed; the runtime never creates a
-missing volume path or falls back to another directory. Container device numbers
-do not prove a host external mount: rollout verifies the host mount, free space
-and UID permissions separately.
+That's it. No commands, no forms, no app to install.
 
-`cmd/chekky` opens `chekky.sqlite`, applies embedded transactional migrations,
-verifies originals, prints a status line, resumes pending captures and starts
-polling. SIGINT/SIGTERM cancels HTTP requests/backoff and closes storage and the
-lock. Telegram 409 stops the process with a redacted operator error; check for a
-competing poller or configured webhook before restarting. Run one replica using
-one persistent data directory. A nonblocking Linux `flock` on `chekky.lock` is held
-from before opening SQLite until shutdown; leave the lock file in place. New data
-subdirectories/files use 0700/0600 permissions. SQLite uses WAL, FULL synchronous
-writes, foreign keys on every connection, a five-second busy timeout and immediate
-write transactions. Migrations are checksummed and verified on reopen; changed or
-newer schemas are refused. Keep released migrations append-only.
+## What happens to your receipts
 
-Tables through migration 005 are `sources`, `attempts`, `telegram_inbox`,
-`telegram_cursor`, `receipt_attempts`, `receipt_results`, `active_receipt_results`,
-`source_metadata`, `work_jobs`, `work_notifications` and the migration ledger,
-`schema_migrations`. Migration005 adds independent extraction/archive jobs,
-token-fenced leases and durable notification attempts without changing or
-backfilling source metadata, originals or result evidence. Keep this ledger with
-the existing database. Storage/.17 owns the schema and ledger; .7 owns runtime
-scheduling and wiring, with no migration006. The exact integration API is in the
-[work ledger contract](internal/storage/work-contract.md).
-Storage writes go through typed methods; there is no public raw DB handle.
-`RecordSource` stores provenance, capture status and nullable hash/path/size;
-`stored` requires all three. Capture must fsync the actual bytes before recording
-stored state. Use `BlobStore.Capture` for ingestion, rather than inserting stored
-metadata directly. Source identity is `(chat_id, message_id, attachment_index)`.
-Repeated bytes/file IDs remain distinct occurrences. Received time and identity
-are immutable, as is all stored-source metadata. Unknown fields stay SQL NULL.
+- **The original is kept.** Every photo is stored exactly as Telegram
+  delivered it, together with who sent it and when. Readings can be redone
+  later with better models; the originals are the source of truth.
+- **Private by design.** The bot only listens to groups it was set up for and
+  ignores everything else. Receipts are stored on the owner's own server, with
+  a private off-site backup. Nothing is public.
+- **Readings are approximate.** An AI model reads the merchant, date, total,
+  currency and line items. It is good, not perfect: numbers are checked and
+  improved over time on real receipts.
 
-Original capture requires a persistent local Linux filesystem supporting atomic
-`RENAME_NOREPLACE` and file/directory fsync; unsupported operations fail closed.
-Use one `BlobStore` instance in the single process. Capture streams into an
-exclusive 0600 temporary file under `originals/staging/` on the same filesystem,
-checks the required expected byte length and optional SHA-256, fsyncs the file,
-then persists a private recovery journal. It publishes under
-`originals/blobs/<sha256>` with atomic no-overwrite rename, syncs both directories,
-and only then commits SQLite `stored` metadata. Sender filenames never form paths.
-An existing blob is reused only after its hash and length verify. Equal bytes may
-share a blob while each message retains a separate immutable source occurrence.
-Redelivery looks up the source key and verifies the existing original; it cannot
-replace provenance or bytes. Failed captures remain pending/save_failed and can
-be retried. Retry recovery reads only that source's staging directory; the full
-archive scan runs at startup. No stored acknowledgment is allowed on capture failure.
+## Status
 
-At startup, `BlobStore.Recover` hash-checks stored originals and all published
-blobs, and finishes complete journals interrupted before or after rename. A
-journal includes a fingerprint of immutable source provenance so an older DB
-restore with reused row IDs cannot attach bytes to an unrelated source. Orphan
-blobs survive independently of source rows; recovery counts them and retains
-them. Unfinished payloads/journals stay in staging and are never treated as
-originals. Completed journals are retained too; there is no automatic deletion or
-garbage collection. Back up SQLite and the entire `originals/` tree together.
-Keep the data directory private; new original directories/files use 0700/0600,
-and existing original directories/files with broad permissions or symlinks are
-refused. Disk failure, missing bytes, length/hash mismatch or conflicting journals
-block startup before readiness. Stored metadata remains immutable for diagnosis;
-later ingestion must use `VerifiedSource` (or successful `Capture`) before a
-stored acknowledgment, rather than trusting the DB status alone. Operator
-recovery must preserve suspect bytes and restore known-good data before restart.
+First version: capturing and reading photo receipts in one family group.
 
-Each image attachment, including each album image, is one independent document;
-one PDF may contain pages of one document. No cross-photo merging, splitting or
-document graph exists. The largest Telegram photo variant is the source of truth,
-not necessarily the camera original. Separate album receipts never share totals.
-Two photographs of one partial receipt remain two documents; no continuation is
-inferred. Each member retains its own message ID and `media_group_id`.
+Coming next:
+- PDF and file receipts
+- Re-reading the whole month's receipts with improved models
+- Monthly spending overview by category
 
-Ingress checks both configured numeric chat ID and `group`/`supergroup` type
-before persisting any content or requesting files. DMs, other chats, text/links,
-unsupported documents, service messages and edits are ignored without content
-persistence or response; only the cursor advances. A migrated/new group ID must
-be configured explicitly. Only new photo, `image/*` document and `application/pdf`
-attachments are accepted. Because Telegram document MIME is optional, absent or
-generic MIME can also use an image/PDF filename extension as a format hint; the
-filename is not persisted, and later preprocessing validates actual content.
-Photo resolution is selected by largest pixel area,
-with byte size as tie breaker; a photo's alternate sizes are not separate sources.
-Sender filenames and external invoice URLs are never used for fetching or paths.
+## For developers
 
-Migration 002 adds inbox/cursor state without changing migration 001, source
-fields or capture journal fingerprints. One transaction writes pending source
-and inbox intent together with the next Telegram offset. The next `getUpdates`
-can confirm that offset only after the transaction succeeds. Download failure
-cannot skip the committed source: startup resumes its inbox entry using the
-original file ID. Redelivery reuses the occurrence and cannot edit provenance.
-Recovery runs before polling, and captures use `BlobStore.Capture`; a recovered
-stored source must pass `VerifiedSource` before its inbox outcome becomes captured.
-
-Migration 004 adds private, immutable `source_metadata` snapshots of supplied
-`from` IDs/profile fields, `sender_chat` and typed `forward_origin`. Each NEW
-supported source, its metadata and inbox intent commit with the cursor in one
-transaction. `sender_chat` identifies the actual sender and takes precedence over
-compatibility `from`; missing sender identities remain explicitly unknown.
-Pre-004 sources remain historical unknown, with no backfill. Sender metadata is
-kept out of `Source`, capture journals and their fingerprints, model inputs,
-Telegram output, logs and R2 object keys.
-
-The hosted Bot API download ceiling is conservatively 20,000,000 bytes. Declared
-size and `getFile` size are checked before fetching; the body is bounded to that
-limit plus one detection byte, then its actual length must match any supplied
-sizes. Missing optional Telegram sizes are supported. Accepted bytes are kept
-unchanged. HTTP redirects and external/escaping file paths are refused.
-`getFile` may return another valid `file_id` for the same `file_unique_id`;
-the returned ID must be nonempty and the stable unique ID must match. Download
-uses the validated returned path while source provenance keeps its original ID.
-An `oversize` inbox outcome is distinct from `fetch_failed`; neither claims the
-original was saved. `BeginTelegramFetch` writes `fetch_failed` **before** the
-request: it conservatively covers in-flight/interrupted fetches and local capture
-failures too. It is retryable while `fetch_attempts < 3`; at three attempts the
-automatic fetch budget is exhausted. A crash can also leave a stored original
-with this unfinished inbox outcome: recovery verifies the bytes before marking
-it `captured`, without refetching or consuming another attempt. Consumers must
-read the attempt count and verified source state together, rather than treating
-`fetch_failed` alone as a terminal result or evidence that bytes are absent.
-Each original gets at most three persisted fetch attempts, including attempts
-interrupted by shutdown; restart preserves the budget.
-Retries use bounded backoff and Telegram `retry_after` (capped at five minutes).
-Exhausted entries remain durable for operator recovery and later worker policy;
-each exhausted unsaved source emits a fixed operator recovery warning once per
-process, including when found at startup. Further polls suppress that warning;
-the next restart surfaces it again if unresolved. This also covers an interrupted
-last attempt or a last attempt stopped by auth/409 or local capture failure.
-After a capture pass settles, oversize and exhausted fetch failures get one
-durable not-saved text intent with no invented result or work job. Recovery
-suppresses stale failure notices at both candidate enumeration and the atomic
-send gate. Storage/integrity failure stops ingestion rather than acknowledging a failed save. If the allowlist
-changes, pending captures are re-gated before any new download/capture work.
-
-Synthetic HTTP fixtures follow the official [Telegram Bot API](https://core.telegram.org/bots/api)
-contracts for `getUpdates`, `Message`, `PhotoSize`, `Document`, `getFile` and `File`.
-Tests never use a real bot token, poll live Telegram, or contact a model provider.
-
-`RecordAttempt` appends raw provider execution history against one stored source.
-Its reference date is the original received date in Europe/Berlin, persisted once
-and reused on later attempts and replay. Timestamps are UTC Unix microseconds.
-`completed` requires nonempty raw output; `provider_error` may have absent output
-when no response arrived, or raw malformed output for later diagnosis. Neither
-status claims that a receipt header was extracted successfully. Attempts cannot
-be updated/deleted. They have unique IDs; multiple calls may append attempts for
-one source. Version-keyed replay idempotence is added in its owning child.
-
-Package boundaries remain narrow: `config` owns non-secret settings and group
-authorization, `contracts` source/attempt types, `storage` migrations/records,
-`telegram` the client, ingress gate and capture poller, `extraction` the attempt-writer interface, and
-`jobs` composes extraction, archive and output with the storage-owned work ledger.
-Ingestion owns no extraction queue, album sealing/generation graph or result
-activation. Runtime creates no second work schema or migration.
-
-Header-only, items-only and useful partial results can produce a reply; nullable
-headers and exact amounts never get invented currency, zero or quantity defaults.
-Named-row counts describe accepted rows read, not exhaustive item counts. A valid
-completed empty result asks to resend. Provider/auth/quota/refusal/truncation
-failures stay operator-only and never blame the photo. Saved PDF and unsupported
-image/size/dimension limits get truthful saved-but-unsupported replies without
-discarding originals. No renderer, preprocessing, tiling or alternate provider runs.
-The dedicated group has no non-receipt classifier or silent discard.
-
-Stash is the credential source. Deployment will inject values through Portainer
-Stack Environment into process environment, as approved; Portainer/Docker persist
-that deployment configuration. Do not write secret files, repository values or
-`.env` files. Do not log credentials, credential-bearing Telegram URLs, receipt
-content or raw model outputs; use synthetic fixtures in git/CI. Check numeric
-group authorization before ingress work and every outgoing action. Receipt
-content goes only to Anthropic inference, required Telegram transport and private
-R2 original archival. Submitter/profile/forward metadata stays in local SQLite.
-
-The extraction pipeline is `haiku-receipt-v1.original-as-is-v1.categories-v1`.
-Startup and periodic reconciliation repair source-commit-before-enqueue crashes,
-filtering unauthorized sources; actual jobs and output recheck current signed
-group authorization. Revoked jobs park. Each operation has a 100-second outer
-deadline (R2's whole PUT+GET included), shorter than its three-minute claim lease.
-There is one extraction and one archive worker, so an outage/slow call cannot
-block the other kind or capture. Bounded backoff allows five automatic attempts;
-auth/config/evidence conflicts park with content-free recovery job IDs.
-
-Extraction reserves a claim-bound attempt before inference and persists returned
-raw evidence even during cancellation using a five-second cleanup deadline.
-After restart, same-job/version terminal evidence completes without another
-model call; orphan starts get a new claim-bound key. Failed later attempts never
-erase earlier useful results or re-present those results as new extraction.
-Archive calls the shared prefix-aware `R2.Key`, commits `PrepareArchive` before
-upload, and completes only on a fresh verified source/hash/size/key/time receipt.
-PUT success, ETag or timeout never establishes backup; reclaimed work verifies
-again. Pending/parked uploads remain visible and all local originals are retained.
-
-Stop the bot before explicit operator recovery. With the same approved process
-environment and data volume, run `chekky -recover-job <job-ID>`, then restart
-normally. It uses `Store.RecoverJob`, obtains the same exclusive lock, reschedules
-one parked job and exits without polling or network calls. Repair authorization,
-credentials/configuration or evidence first. This does not reset capture fetch
-budgets or reopen attempted text.
-
-Output persists immutable serialized actions before dispatch, then commits
-`MarkAttempted` before any `getChat` or send request. TEXT is suppressed once
-attempted, including preflight 429/failure and ambiguous delivery. A notice may
-be missing after a crash or failed preflight; the runtime accepts this limitation
-to avoid spam. Telegram delivery is not exactly once. Idempotent reaction SETs
-retry with future due times and fresh attempt tokens. Sender checks current
-group type/available reactions and authorization before each network call.
-Unavailable emoji never causes success fallback text.
-
-Album documents receive independent quoted replies. Aggregate reactions include
-all known persisted members, including pending/failed members. Every changed
-canonical member/result state persists ordered clears on stored members before
-recomputing after two quiet seconds; restart preserves clear dependencies, and
-obsolete queued reactions are rejected before network dispatch. There is no
-final-album guarantee. Output never blocks capture, extraction or archival.
-
-Synthetic SQLite/fake-service tests cover recovery, partial/empty/unsupported
-mapping, current authorization, independent progress and attempted-text suppression.
-They establish neither production storage/R2 readiness nor receipt accuracy.
-Replay, analytics, tuning, accuracy gates and automatic local pruning remain deferred.
-
-Portainer packaging artifacts and host-local backup/restore guidance are present
-in the [deployment runbook](docs/deployment.md). Actual deployment and restart/R2/restore verification
-remain pending under ck-00h.15.
-Private R2 protects verified originals; it is not a SQLite backup. No deployment
-or live Telegram/Haiku/R2 call is performed by this integration's tests.
+Engineering notes: [docs/technical.md](docs/technical.md).
+Deployment: [docs/deployment.md](docs/deployment.md).
