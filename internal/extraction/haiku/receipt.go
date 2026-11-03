@@ -13,6 +13,7 @@ import (
 
 const ReceiptPromptVersion = "haiku-receipt-v1"
 const ReceiptSchemaVersion = "haiku-receipt-v1"
+const OriginalPreprocessorVersion = "original-as-is-v1"
 
 // Keep the item-only prompt/schema immutable. This operation reads headers and
 // ordered items together, independently of Clairic, in a single Messages call.
@@ -78,6 +79,13 @@ func (c *Client) ExtractReceipt(ctx context.Context, input Input) (out ReceiptRe
 	out.Result, err = c.extract(ctx, input, receiptPrompt, receiptSchema(), ReceiptPromptVersion, ReceiptSchemaVersion, "receipt_contract", func(r *Result, text string, limit int) error {
 		return validateReceipt(&out, r, text, limit)
 	})
+	// Unsupported originals fail before the common transport constructs image
+	// evidence. Retain their actual byte hash too, so persistence can verify
+	// source binding even for a PDF/size/dimension failure with no API call.
+	if input.PreprocessorVersion == OriginalPreprocessorVersion && len(input.Images) == 1 && len(out.Provenance.Images) == 0 {
+		img := input.Images[0]
+		out.Provenance.Images = []Evidence{{ImageIndex: 1, Page: img.Page, Tile: img.Tile, SHA256: digest(img.Bytes)}}
+	}
 	if err != nil {
 		out.Headers = ReceiptHeaders{}
 		out.StructuralValid = false

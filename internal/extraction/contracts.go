@@ -21,7 +21,7 @@ type AttemptWriter interface {
 	RecordAttempt(context.Context, contracts.Attempt) (int64, error)
 }
 
-const OriginalPreprocessorVersion = "original-as-is-v1"
+const OriginalPreprocessorVersion = haiku.OriginalPreprocessorVersion
 
 // ReferenceDate uses original receive time, including Berlin DST. Reprocessing
 // must never replace this date with wall-clock time.

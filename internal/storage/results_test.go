@@ -11,8 +11,10 @@ import (
 	"net/http"
 	"path/filepath"
 	"reflect"
+	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -26,6 +28,8 @@ func (f receiptTransport) RoundTrip(r *http.Request) (*http.Response, error) { r
 
 const receiptRow = `{"ordinal":1,"image_index":1,"name":"Synthetic apples","quantity":null,"unit_price":null,"line_total":"1.200","category":"groceries"}`
 const receiptNulls = `"merchant":null,"date":null,"total":null,"currency":null`
+
+var receiptMessageSequence atomic.Int64
 
 func storedReceiptFixture(t *testing.T, s *Store, dir string) (int64, haiku.Input) {
 	t.Helper()
@@ -48,9 +52,14 @@ func storedReceiptFixture(t *testing.T, s *Store, dir string) (int64, haiku.Inpu
 
 func receiptResultFixture(t *testing.T, in haiku.Input, headers, rows string, complete bool, status int, stop string) haiku.ReceiptResult {
 	t.Helper()
+	return receiptResultWithMessage(t, in, headers, rows, complete, status, stop, "synthetic_"+strconv.FormatInt(receiptMessageSequence.Add(1), 10))
+}
+
+func receiptResultWithMessage(t *testing.T, in haiku.Input, headers, rows string, complete bool, status int, stop, message string) haiku.ReceiptResult {
+	t.Helper()
 	c, e := haiku.New(haiku.Options{APIKey: "synthetic-only", Transport: receiptTransport(func(*http.Request) (*http.Response, error) {
 		payload := `{"complete":` + map[bool]string{true: "true", false: "false"}[complete] + `,` + headers + `,"rows":[` + rows + `]}`
-		b, _ := json.Marshal(map[string]any{"id": "synthetic", "type": "message", "role": "assistant", "model": haiku.Model, "stop_reason": stop, "content": []map[string]string{{"type": "text", "text": payload}}, "usage": map[string]int{"input_tokens": 100, "output_tokens": 80}})
+		b, _ := json.Marshal(map[string]any{"id": message, "type": "message", "role": "assistant", "model": haiku.Model, "stop_reason": stop, "content": []map[string]string{{"type": "text", "text": payload}}, "usage": map[string]int{"input_tokens": 100, "output_tokens": 80}})
 		return &http.Response{StatusCode: status, Header: http.Header{}, Body: io.NopCloser(bytes.NewReader(b))}, nil
 	})})
 	if e != nil {
@@ -124,11 +133,11 @@ func TestReceiptRestartRawNullsVersionsAndLastUseful(t *testing.T) {
 	}
 	// A transport failure retains SQL NULL, unlike a received empty HTTP body.
 	c, _ := haiku.New(haiku.Options{APIKey: "synthetic-only", Transport: receiptTransport(func(*http.Request) (*http.Response, error) { return nil, context.DeadlineExceeded })})
-	r, _ := c.ExtractReceipt(ctx, in)
 	transport, e := s.BeginReceiptAttempt(ctx, sourceID, "transport")
 	if e != nil {
 		t.Fatal(e)
 	}
+	r, _ := c.ExtractReceipt(ctx, in)
 	if _, e = s.FinishReceiptAttempt(ctx, transport.ID, r); e != nil {
 		t.Fatal(e)
 	}
@@ -184,6 +193,7 @@ func TestReceiptLateCompletionAndConcurrentIdempotence(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
+	oldResult := receiptResultFixture(t, in, receiptNulls, receiptRow, false, 200, "end_turn")
 	newer, e := second.BeginReceiptAttempt(ctx, sourceID, "newer")
 	if e != nil {
 		t.Fatal(e)
@@ -192,7 +202,7 @@ func TestReceiptLateCompletionAndConcurrentIdempotence(t *testing.T) {
 	if _, e = second.FinishReceiptAttempt(ctx, newer.ID, r); e != nil {
 		t.Fatal(e)
 	}
-	if _, e = first.FinishReceiptAttempt(ctx, older.ID, r); e != nil {
+	if _, e = first.FinishReceiptAttempt(ctx, older.ID, oldResult); e != nil {
 		t.Fatal(e)
 	}
 	active, e := first.ActiveReceiptResult(ctx, sourceID)
@@ -208,9 +218,6 @@ func TestReceiptLateCompletionAndConcurrentIdempotence(t *testing.T) {
 		go func(s *Store) {
 			defer wg.Done()
 			a, e := s.BeginReceiptAttempt(ctx, sourceID, "concurrent")
-			if e == nil {
-				_, e = s.FinishReceiptAttempt(ctx, a.ID, r)
-			}
 			ids <- a.ID
 			errs <- e
 		}(s)
@@ -230,10 +237,86 @@ func TestReceiptLateCompletionAndConcurrentIdempotence(t *testing.T) {
 			t.Fatal(e)
 		}
 	}
+	// One provider execution after the shared start; concurrent retries of the
+	// same persistence completion are idempotent, not new provider executions.
+	r = receiptResultFixture(t, in, receiptNulls, receiptRow, false, 200, "end_turn")
+	errs = make(chan error, 2)
+	for _, s := range []*Store{first, second} {
+		wg.Add(1)
+		go func(s *Store) { defer wg.Done(); _, e := s.FinishReceiptAttempt(ctx, one, r); errs <- e }(s)
+	}
+	wg.Wait()
+	close(errs)
+	for e := range errs {
+		if e != nil {
+			t.Fatal(e)
+		}
+	}
 	var count int
 	_ = first.db.QueryRow(`SELECT count(*) FROM receipt_results WHERE attempt_id=?`, one).Scan(&count)
 	if count != 1 {
 		t.Fatal("concurrent completion duplicated")
+	}
+}
+
+func TestReceiptRejectsPredatingReusedAndWrongImageEvidence(t *testing.T) {
+	ctx, dir := context.Background(), t.TempDir()
+	s := openTest(t, dir)
+	sourceID, in := storedReceiptFixture(t, s, dir)
+	first, e := s.BeginReceiptAttempt(ctx, sourceID, "first")
+	if e != nil {
+		t.Fatal(e)
+	}
+	old := receiptResultFixture(t, in, receiptNulls, receiptRow, false, 200, "end_turn")
+	later, e := s.BeginReceiptAttempt(ctx, sourceID, "later")
+	if e != nil {
+		t.Fatal(e)
+	}
+	if _, e = s.FinishReceiptAttempt(ctx, later.ID, old); e == nil || e.Error() != "receipt_result_predates_attempt" {
+		t.Fatal("response from before reservation accepted", e)
+	}
+	if _, e = s.FinishReceiptAttempt(ctx, first.ID, old); e != nil {
+		t.Fatal(e)
+	}
+	// Both starts exist before execution, but evidence may complete only one.
+	a, e := s.BeginReceiptAttempt(ctx, sourceID, "a")
+	if e != nil {
+		t.Fatal(e)
+	}
+	b, e := s.BeginReceiptAttempt(ctx, sourceID, "b")
+	if e != nil {
+		t.Fatal(e)
+	}
+	r := receiptResultWithMessage(t, in, receiptNulls, receiptRow, true, 200, "end_turn", "same_provider_message")
+	if _, e = s.FinishReceiptAttempt(ctx, a.ID, r); e != nil {
+		t.Fatal(e)
+	}
+	if _, e = s.FinishReceiptAttempt(ctx, b.ID, r); e == nil {
+		t.Fatal("same result completed two attempts")
+	}
+	// Even altered execution timestamps cannot reuse a recorded provider message.
+	duplicate := receiptResultWithMessage(t, in, receiptNulls, receiptRow, true, 200, "end_turn", "same_provider_message")
+	if _, e = s.FinishReceiptAttempt(ctx, b.ID, duplicate); e == nil {
+		t.Fatal("provider message counted twice")
+	}
+	wrong := in
+	wrong.Images = append([]haiku.Image(nil), in.Images...)
+	var imageBytes bytes.Buffer
+	_ = png.Encode(&imageBytes, image.NewRGBA(image.Rect(0, 0, 9, 9)))
+	wrong.Images[0].Bytes = imageBytes.Bytes()
+	r = receiptResultFixture(t, wrong, receiptNulls, receiptRow, true, 200, "end_turn")
+	if _, e = s.FinishReceiptAttempt(ctx, b.ID, r); e == nil || e.Error() != "receipt_original_bytes_mismatch" {
+		t.Fatal("self-declared source hash hid different image bytes", e)
+	}
+	wrong = in
+	wrong.PreprocessorVersion = "undefined-derivative-v1"
+	r = receiptResultFixture(t, wrong, receiptNulls, receiptRow, true, 200, "end_turn")
+	if _, e = s.FinishReceiptAttempt(ctx, b.ID, r); e == nil || e.Error() != "receipt_original_bytes_mismatch" {
+		t.Fatal("undefined derivatives accepted", e)
+	}
+	active, e := s.ActiveReceiptResult(ctx, sourceID)
+	if e != nil || active.Attempt.ID != a.ID {
+		t.Fatal("rejected evidence changed active result", e)
 	}
 }
 

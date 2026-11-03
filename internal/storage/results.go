@@ -122,6 +122,12 @@ func (s *Store) FinishReceiptAttempt(ctx context.Context, attemptID int64, resul
 	if p.SourceSHA256 != a.SourceSHA256 || p.ReferenceDate != a.ReferenceDate || p.SchemaVersion != haiku.ReceiptSchemaVersion || p.PromptVersion != haiku.ReceiptPromptVersion {
 		return ReceiptRecord{}, errors.New("receipt_attempt_provenance_mismatch")
 	}
+	if p.StartedAt.Before(a.CreatedAt) || p.FinishedAt.Before(p.StartedAt) {
+		return ReceiptRecord{}, errors.New("receipt_result_predates_attempt")
+	}
+	if p.PreprocessorVersion != extraction.OriginalPreprocessorVersion || len(p.Images) != 1 || p.Images[0].SHA256 != a.SourceSHA256 {
+		return ReceiptRecord{}, errors.New("receipt_original_bytes_mismatch")
+	}
 	b, err := json.Marshal(result)
 	if err != nil {
 		return ReceiptRecord{}, errors.New("receipt_encode")
@@ -134,8 +140,12 @@ func (s *Store) FinishReceiptAttempt(ctx context.Context, attemptID int64, resul
 			return ReceiptRecord{}, errors.New("receipt_attempt_already_finished")
 		}
 	} else if err == sql.ErrNoRows {
-		_, err = tx.ExecContext(ctx, `INSERT INTO receipt_results(attempt_id, source_id, status, useful, merchant, receipt_date, total, currency, accepted_items, quarantined_items, raw_response, raw_response_sha256, raw_request_sha256, result_json, result_sha256) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-			a.ID, a.SourceID, result.Status, result.Useful(), result.Headers.Merchant, result.Headers.Date, result.Headers.Total, result.Headers.Currency, len(result.Rows), len(result.Rejected), result.RawResponse, nullableHash(result.RawResponse), nullableHash(result.RawRequest), b, h)
+		var messageID *string
+		if p.MessageID != "" {
+			messageID = &p.MessageID
+		}
+		_, err = tx.ExecContext(ctx, `INSERT INTO receipt_results(attempt_id, source_id, status, useful, merchant, receipt_date, total, currency, accepted_items, quarantined_items, raw_response, raw_response_sha256, raw_request_sha256, provider_message_id, result_json, result_sha256) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			a.ID, a.SourceID, result.Status, result.Useful(), result.Headers.Merchant, result.Headers.Date, result.Headers.Total, result.Headers.Currency, len(result.Rows), len(result.Rejected), result.RawResponse, nullableHash(result.RawResponse), nullableHash(result.RawRequest), messageID, b, h)
 		if err != nil {
 			return ReceiptRecord{}, err
 		}

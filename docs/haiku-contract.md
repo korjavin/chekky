@@ -288,8 +288,12 @@ and SHA-256 against immutable source metadata, computes the original received
 Berlin `reference_date`, detects MIME, and passes the exact original bytes as
 one image with `original-as-is-v1`. PDFs flow to unsupported processing without
 a provider request. There is no preprocessing, URL download, chunk merging or
-cross-photo operation. The Haiku boundary remains compatible with future
-explicitly versioned derivatives within its existing four-image limits.
+cross-photo operation. The Haiku boundary retains its existing four-image limits
+for future explicitly versioned derivatives; persistence currently accepts only
+`original-as-is-v1` with exactly one evidence image whose actual SHA-256 equals
+the stored source. Undefined preprocessing versions are rejected until a later
+derivative contract is defined. Unsupported originals retain their actual byte
+hash without inference.
 
 The .7 call order is:
 
@@ -335,7 +339,10 @@ strings in the versioned JSON. All receipt bodies and result JSON are private.
 its private integrity seal rejects caller-fabricated/edited accepted fields and
 arbitrary JSON at the write boundary. Loaded history is for reading, not a new
 provider completion. Identical repeated completion is idempotent; conflicting
-evidence for an already completed start is rejected.
+evidence for an already completed start is rejected. Provider execution must
+start at or after reservation; a pre-existing response cannot complete a new
+start. Unique result hashes and nonempty provider message IDs prevent the same
+response from completing multiple starts or double-counting usage.
 
 One transaction inserts completion and advances `active_receipt_results` only
 for useful output. Activation uses the reserved attempt sequence, not response
