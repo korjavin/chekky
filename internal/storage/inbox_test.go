@@ -116,7 +116,7 @@ func TestMigration001DatabaseAndCaptureJournalRemainCompatible(t *testing.T) {
 		t.Fatal("new cursor missing")
 	}
 	var count int
-	if err := s.db.QueryRow(`SELECT count(*) FROM schema_migrations`).Scan(&count); err != nil || count != 6 {
-		t.Fatal("migration006 not applied")
+	if err := s.db.QueryRow(`SELECT count(*) FROM schema_migrations`).Scan(&count); err != nil || count != 7 {
+		t.Fatal("migration007 not applied")
 	}
 }

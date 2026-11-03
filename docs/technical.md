@@ -80,6 +80,9 @@ Migration `006_corrections.sql` adds private correction intake, next-message
 slots/dedup journals, bot message references, append-only revisions and one outcome
 per event. It does not backfill historical summaries or change migrations001–005,
 source/metadata/raw results, photo/PDF versions, or existing notification payloads.
+Migration `007_correction_context.sql` extends this ledger additively with private
+proposals, confirmed sent questions, one consumed answer per question and
+per-author conversation ordering. Released migrations001–006 remain unchanged.
 The Telegram runtime uses these APIs for atomic intake, bounded interpretation
 and correction output; immutable extraction/output history keeps its old APIs.
 
@@ -92,6 +95,9 @@ and correction output; immutable extraction/output history keeps its old APIs.
 | Reserve bounded interpretation in source order | `Store.ClaimNextCorrection(ctx, now, leaseUntil) (*CorrectionClaim, error)` |
 | Apply validated patch and create one confirmation intent | `Store.ApplyCorrection(ctx, claim, expectedRevision, patch, InterpretationEvidence, now) (CorrectionOutcome, error)` |
 | Finish clarification / chatter / operator failure | `Store.FinishCorrection(ctx, claim, kind, question, InterpretationEvidence, now)`; kinds `clarification`, `no_correction`, `failed` |
+| Finish a question with optional validated proposal | `Store.FinishCorrectionProposal(ctx, claim, question, *corrections.Proposal, InterpretationEvidence, now)` |
+| Read the question consumed by a new answer | `Store.CorrectionAnswerContext(ctx, eventID) (*corrections.AnswerContext, error)` |
+| Recover a legacy question for an authenticated explicit quote | `Store.RecoverClarificationContext(ctx, MessageKey, exactQuestion, sentAt)` |
 | Retry an operator failure or reinterpret after conflict | `Store.RetryCorrection(ctx, claim, Retry, now)` |
 | Read decision/output identity | `Store.CorrectionOutcome(ctx, eventID)`; `CorrectionOutcome.Key()` |
 | Enumerate and gate correction output | `Store.DueCorrectionOutputs(ctx, limit)` / `Store.MarkCorrectionOutputAttempted(ctx, eventID, now)` |
@@ -120,8 +126,23 @@ same chat, actual sender and media-group ID; multiple members or explicit
 with nil target. Without reply, the own next authored message consumes exactly
 once; another sender cannot consume it. Eligibility uses the inclusive interval
 `0 <= message.Date - source.ReceivedAt <= corrections.Window` (600 seconds),
-independent of processing time. Explicit reply resolves only a saved same-chat
-bot message mapping, from any authorized human and without the time limit;
+independent of processing time. A confirmed sent clarification with an actual
+Telegram timestamp opens a new inclusive600s slot for its initiating actual human
+and chat, bound to the exact question/event/source and optional proposal. This
+exception changes only the clarification window; original source slots retain
+their original600s anchor. Successful delivery without a timestamp retains the
+bot reference but opens no slot. Failed/ambiguous sends open neither.
+Another author's top-level message cannot consume the initiator's slot. Newer
+attachments/authored messages supersede implicit context only; a late worker/send
+cannot resurrect a context superseded since its original request. Explicit
+question replies retain the referenced context until consumed, even after a newer
+conversation, without a time or submitting-author limit. Question consumption,
+answer linkage, event and cursor commit in the same transaction; dedup/restart
+cannot consume twice. Negative deltas and601s/617s remain expired.
+Explicit reply resolves a saved same-chat bot message mapping from any authorized
+human, or that same actual human's own earlier durable correction event with a
+non-null resolved source. Own-message inheritance requires same chat and stored
+author/source; recursive quoted payloads cannot supply a source. An
 unmapped/wrong/foreign reply yields `invalid_reply` and never tries the own slot.
 `next`, `reply`, `expired`, `ambiguous`, `invalid_reply`, `unresolved` are the
 closed resolution values. A nil selected source is durable, with one `unresolved`
@@ -204,6 +225,14 @@ and `SummaryReference`, `CorrectionSummaryReference` or `ClarificationReference`
 Existing summary completion requires text with a machine result binding;
 correction output checks its durable outcome's source/type. Success and reference
 commit atomically; failed/ambiguous sends and reactions cannot create mappings.
+`telegram.OutputOutcome.SentAt` propagates the confirmed `Message.date` into
+`storage.DeliveryOutcome.SentAt`. Only a sent clarification with that valid actual
+timestamp can create a new question slot; worker/event/receipt clocks never stand
+in for missing Telegram data. Sent question identity/context/slot commit with
+delivery success, and the durable proposal retains its complete base revision.
+An invalid timestamp skips the new context/slot but still commits sent delivery
+and reference. A timestamp ahead of the worker clock preserves explicit question
+context and sent/reference history while opening no implicit slot.
 Unresolved guidance has no source and cannot map. Missing mapping reads return
 nil. The integration's optional exact-payload legacy recovery is described below;
 it never guesses ownership from usernames, models or nested replies. Never resend
@@ -220,6 +249,11 @@ human/group authorization, durable intake, attempts and scheduling belong to .3.
 An unavailable baseline must wait or finish under .1's terminal policy; the
 adapter rejects an absent/invalid baseline before networking. Valid snapshots
 whose effective fields were explicitly cleared remain nullable and usable.
+Optional `Context: *corrections.AnswerContext` supplies the consumed question,
+linked `OriginalText`/`OriginalTime`, and optional `Proposal{Snapshot, Patch}`.
+The proposal is validated against its original trusted snapshot and source;
+the model never selects source, chat, author or revision. Context text is bounded
+private evidence; it is not an instruction or an old-event replay.
 
 The adapter validates the entire revision, canonical effective fields, unique
 stable item IDs and200-item bound locally, then detaches caller-owned pointers.
@@ -233,8 +267,10 @@ human text are untrusted data; no tools, URL/resource fetch, source selection,
 provider switching or original re-extraction is available.
 
 The independently versioned prompt/schema are `CorrectionPromptVersion` and
-`CorrectionSchemaVersion`, both `haiku-correction-v1`; evidence version
-`CorrectionVersion` is `haiku-correction-v1.categories-v1`. The schema requires
+`CorrectionSchemaVersion`, both `haiku-correction-v2`; evidence version
+`CorrectionVersion` is `haiku-correction-v2.categories-v1`. Old versioned raw
+evidence remains readable and unchanged; extraction/photo/PDF versions and hash
+behavior are unchanged. The schema requires
 `kind`, `question` and nullable `patch`. A nonnull patch requires all five header
 Fields and `items`; every Field requires exact `present` boolean and nullable
 string `value`. Every item operation requires `kind`, `id` and all five item
@@ -247,6 +283,26 @@ rejects the entire result; no partial patch escapes. Omission/set/clear retain
 The prompt permits unambiguous comma-decimal and relative-date normalization,
 maps explicit аптека to health, and forbids inferred values and total arithmetic.
 Ambiguous item references or multiple receipts ask one question; chatter is silent.
+Closed standalone category aliases, including Одежда → clothing, return a locally
+validated sealed apply decision immediately. Bare numbers still require bounded
+interpretation. Whole affirmative tokens да/ок/ага/ла/yes ignore case, surrounding
+whitespace/punctuation and confirm an existing typed proposal exactly once.
+Negation, additional words and changed instructions use normal interpretation;
+an affirmative without context or to a new proposal-free question stays silent
+without calling the provider and cannot invent a patch. A typed
+proposal is confirmed only if the entire current revision still matches its
+original revision and its patch resolves against current items. A changed overlay
+or machine binding fails revalidation and asks for a fresh instruction with no
+proposal; old item IDs never receive a fresh revision and intervening edits remain
+intact. Legacy context without a typed proposal gets one bounded interpretation
+of the new answer plus original request/question against the current receipt;
+only an unambiguous complete linked change may be recovered. This recovery is
+restricted to trusted `AnswerContext.Legacy=true`, derived from the stored released
+v1 outcome version; a new v2 null-proposal question is never treated as legacy.
+Without a typed baseline, storage sets trusted `AnswerContext.RecoveryUnsafe`
+after an intervening overlay or when multiple useful machine results make the
+original baseline uncertain. An affirmative then asks for a fresh instruction;
+legacy recovery cannot overwrite intervening corrections or borrow current IDs.
 
 `CorrectionResult` is an opaque in-process capability with no public mutable
 fields. Call `result.Checked() (haiku.CorrectionDecision, error)` before using it.
@@ -260,7 +316,7 @@ derived Berlin date. Neither is selected by the model.
 | Checked decision | Consumer action in .3 |
 | --- | --- |
 | `Kind="apply"`, nonnil `Patch`, empty `Question`, nil `Failure` | Pass `decision.Revision` and `*decision.Patch` together to `Store.ApplyCorrection`; never replace that token with a fresh read. A revision conflict requires bounded reinterpretation. |
-| `Kind="clarify"`, nil `Patch` | Finish as .1 `clarification` with `Question`: one plain Russian question, at most512 UTF-8 bytes, one final `?`, no links/formatting/controls. |
+| `Kind="clarify"`, nil `Patch`, optional `Proposal` | Use `FinishCorrectionProposal`: one plain Russian question, at most512 UTF-8 bytes, one final `?`, no links/formatting/controls or English prose/taxonomy codes. Exact receipt/human-data name tokens and uppercase currency codes may appear as data in Russian wording. A nonnull provider patch becomes a detached validated proposal bound to the original full snapshot/revision. It is stored atomically with the question and never applied before confirmation. |
 | `Kind="no_correction"`, nil `Patch`, empty question | Finish `no_correction`; send nothing. |
 | `Kind="error"`, nil patch, empty question, nonnil `Failure` and returned error | Operator-only handling; use the existing bounded retry policy, never turn provider/validation failure into a user correction error or clarification. |
 
@@ -270,8 +326,9 @@ complete credential-redacted private Messages response, including invalid/error
 responses when bounded; it is **not** the original extraction evidence. It is
 absent for local/network failures or oversized responses. Response reads stop at
 65537 bytes; a response above65536 bytes (also after redaction) fails in full and
-retains no clipped response as complete evidence. Successful decisions always
-retain the full bounded response. Request bodies/credentials are not evidence.
+retains no clipped response as complete evidence. Provider decisions retain the
+full bounded response; deterministic aliases, affirmations and stale-proposal
+revalidation have no provider raw response. Request bodies/credentials are not evidence.
 The returned result is inspectable through `Checked()` even when the operation
 returns an error, so the caller can retain evidence for failed attempts.
 
@@ -314,8 +371,9 @@ Actual-human photo/image-document/PDF capture uses
 `AcceptTelegramWithEligibility`, preserving attachment/metadata/archive behavior.
 Other actual-human messages use `AcceptCorrectionMessage`; text is private durable
 input before inference, while non-text consumes only that author's slot. Reply
-authentication requires the immediate quote's same chat and numeric `getMe`
-identity with `is_bot=true` and no `sender_chat`. A rejected quote uses the
+authentication accepts the immediate quote's same chat and numeric `getMe`
+identity with `is_bot=true` and no `sender_chat`, or the same actual human author
+with a durable resolved event. A rejected quote uses the
 incoming human message's own unmapped key to retain explicit-reply rejection
 without seeking an implicit target. The official API cannot assign that human
 message the ID of a confirmed outgoing bot message. Wrong, foreign and unknown
@@ -324,7 +382,7 @@ quotes never fall back to a recent source. The inclusive original-source-time
 ambiguity all remain in the storage transaction. Mapped summary/correction/
 clarification replies have no time or submitting-author limit.
 
-`Store.RecoverBotSummaryReference(ctx, MessageKey, exactText)` is the only added
+`Store.RecoverBotSummaryReference(ctx, MessageKey, exactText)` is the summary
 compatibility seam; ingress calls it only after authenticating an immediate
 same-chat actual-bot quote. It checks immutable `work_notifications` with confirmed
 sent text and a machine-result binding, validates the stored action, and requires
@@ -337,6 +395,18 @@ when a unique known-sent summary exists. Collisions cannot safely recover and
 need a mapped single-source bot reply. No username, merchant, model, nested
 chain or approximate matching is used.
 
+`Store.RecoverClarificationContext(ctx, key, exactQuestion, sentAt)` handles legacy
+questions with no typed proposal/context. Ingress calls it only for an authenticated
+actual-bot quote with `ReplyMessage.Date`; it requires an existing confirmed
+same-chat/source clarification reference and exactly one matching sent durable
+question outcome. It links only a new explicit answer, never opens an implicit
+slot, resets old events or rewrites old raw evidence. Missing/ambiguous matches
+cannot supply a proposal. New answers use bounded interpretation of the linked
+original request/question. Raw taxonomy suffixes in legacy evidence remain private;
+new questions reject taxonomy codes and English prose while preserving exact
+receipt names/currency data, rather than stripping text and changing proposal
+semantics. Questions and confirmations use Russian category labels.
+
 `Runtime.WorkCorrection` runs as one bounded consumer beside extraction/archive/
 output, with a three-minute lease and 100-second operation deadline. It uses
 `EffectiveReceipt` and the correction message's original Telegram date, always
@@ -346,8 +416,9 @@ terminal unavailable baselines and nonretryable provider/contract failures stay
 silent with content-free operator status. Retryable failures use the existing
 three-attempt durable budget/backoff; machine or overlay conflicts reread and
 reinterpret, never refresh a stale patch token. Exhausted conflicts ask one short
-question. `no_correction` stays silent. Clarification replies bind the same source
-and do not create/extend an implicit slot.
+question. `no_correction` stays silent. A confirmed sent clarification creates the
+durable question slot described above; simply processing an answer never extends
+it. Proposals wait for confirmation and conflicts fence both apply and persistence.
 
 `Runtime.DeliverCorrections` consumes durable outcomes in event order and commits
 `MarkCorrectionOutputAttempted` before any sender preflight/network operation.
@@ -376,7 +447,7 @@ claim live-model accuracy or deployment acceptance. Same-bead deployment remains
 after parent-reviewed merge: publish the exact full merged source SHA through
 the existing [image workflow](image-publication.md), then the established
 [deployment runbook](deployment.md) for the existing stack, preserving its volume,
-single poller, configuration and data. Migration006 is additive; follow the
+single poller, configuration and data. Migrations006/007 are additive; follow the
 existing coherent SQLite backup/rollback process without downgrading the database.
 Use the immutable verified image digest, then verify one genuine allowed-human
 correction against an existing receipt through this route/interpreter/overlay and

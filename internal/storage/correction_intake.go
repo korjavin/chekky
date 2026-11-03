@@ -86,6 +86,16 @@ func registerCorrectionSource(ctx context.Context, tx *sql.Tx, id int64, ambiguo
 	if n == 0 {
 		return nil
 	}
+	var newer int
+	if e = tx.QueryRowContext(ctx, `SELECT count(*) FROM correction_conversations WHERE chat_id=? AND author_id=? AND message_id>?`, source.Key.ChatID, *metadata.SenderUserID, source.Key.MessageID).Scan(&newer); e != nil {
+		return safeLedger(ctx, e)
+	}
+	if newer != 0 {
+		return nil
+	}
+	if e = conversationMessage(ctx, tx, source.Key.ChatID, *metadata.SenderUserID, source.Key.MessageID); e != nil {
+		return e
+	}
 	if source.MediaGroupID != nil {
 		var members int
 		if e = tx.QueryRowContext(ctx, `SELECT count(*) FROM correction_slot_sources c JOIN sources s ON s.id=c.source_id WHERE c.author_id=? AND s.chat_id=? AND s.media_group_id=?`, *metadata.SenderUserID, source.Key.ChatID, *source.MediaGroupID).Scan(&members); e != nil {
@@ -114,7 +124,7 @@ func registerCorrectionSource(ctx context.Context, tx *sql.Tx, id int64, ambiguo
 			return nil
 		}
 	}
-	_, e = tx.ExecContext(ctx, `INSERT INTO correction_slots(chat_id,author_id,source_id,ambiguous) VALUES(?,?,?,?) ON CONFLICT(chat_id,author_id) DO UPDATE SET source_id=excluded.source_id,ambiguous=excluded.ambiguous`, source.Key.ChatID, *metadata.SenderUserID, id, ambiguous)
+	_, e = tx.ExecContext(ctx, `INSERT INTO correction_slots(chat_id,author_id,source_id,ambiguous) VALUES(?,?,?,?) ON CONFLICT(chat_id,author_id) DO UPDATE SET source_id=excluded.source_id,ambiguous=excluded.ambiguous,question_event_id=NULL,anchor_at=NULL`, source.Key.ChatID, *metadata.SenderUserID, id, ambiguous)
 	return safeLedger(ctx, e)
 }
 
@@ -245,17 +255,22 @@ func (s *Store) AcceptCorrectionMessage(ctx context.Context, expectedOffset, nex
 	}
 	var slotID int64
 	var ambiguous bool
-	e = tx.QueryRowContext(ctx, `SELECT source_id,ambiguous FROM correction_slots WHERE chat_id=? AND author_id=?`, m.ChatID, m.AuthorUserID).Scan(&slotID, &ambiguous)
+	var slotQuestion, anchor *int64
+	e = tx.QueryRowContext(ctx, `SELECT source_id,ambiguous,question_event_id,anchor_at FROM correction_slots WHERE chat_id=? AND author_id=?`, m.ChatID, m.AuthorUserID).Scan(&slotID, &ambiguous, &slotQuestion, &anchor)
 	if e != nil && e != sql.ErrNoRows {
 		return nil, safeLedger(ctx, e)
 	}
 	if _, e = tx.ExecContext(ctx, `DELETE FROM correction_slots WHERE chat_id=? AND author_id=?`, m.ChatID, m.AuthorUserID); e != nil {
 		return nil, safeLedger(ctx, e)
 	}
+	if e = conversationMessage(ctx, tx, m.ChatID, m.AuthorUserID, m.MessageID); e != nil {
+		return nil, e
+	}
 	var event *CorrectionEvent
 	if m.Text != "" {
 		resolution := "unresolved"
 		var sourceID *int64
+		var questionID *int64
 		if m.Reply != nil {
 			resolution = "invalid_reply"
 			if m.Reply.ChatID == m.ChatID {
@@ -267,6 +282,26 @@ func (s *Store) AcceptCorrectionMessage(ctx context.Context, expectedOffset, nex
 				} else if e != sql.ErrNoRows {
 					return nil, safeLedger(ctx, e)
 				}
+				if sourceID == nil {
+					// Only a durable resolved message by this actual human can
+					// supply a source. Never inspect a recursive Telegram quote.
+					e = tx.QueryRowContext(ctx, `SELECT source_id FROM correction_events WHERE chat_id=? AND message_id=? AND author_id=? AND source_id IS NOT NULL`, m.ChatID, m.Reply.MessageID, m.AuthorUserID).Scan(&id)
+					if e == nil {
+						sourceID = &id
+						resolution = "reply"
+					} else if e != sql.ErrNoRows {
+						return nil, safeLedger(ctx, e)
+					}
+				}
+				if sourceID != nil {
+					var q int64
+					e = tx.QueryRowContext(ctx, `SELECT q.event_id FROM correction_questions q JOIN correction_events e ON e.id=q.event_id WHERE q.chat_id=? AND q.message_id=? AND e.source_id=? AND q.consumed=0 AND q.sent_at<=?`, m.ChatID, m.Reply.MessageID, *sourceID, date).Scan(&q)
+					if e == nil {
+						questionID = &q
+					} else if e != sql.ErrNoRows {
+						return nil, safeLedger(ctx, e)
+					}
+				}
 			}
 		} else if slotID != 0 {
 			source, e := readSource(ctx, tx, slotID)
@@ -274,6 +309,9 @@ func (s *Store) AcceptCorrectionMessage(ctx context.Context, expectedOffset, nex
 				return nil, safeLedger(ctx, e)
 			}
 			delta := m.Date.Sub(source.ReceivedAt)
+			if anchor != nil {
+				delta = m.Date.Sub(time.UnixMicro(*anchor))
+			}
 			switch {
 			case delta < 0 || delta > corrections.Window:
 				resolution = "expired"
@@ -282,6 +320,7 @@ func (s *Store) AcceptCorrectionMessage(ctx context.Context, expectedOffset, nex
 			default:
 				sourceID = &slotID
 				resolution = "next"
+				questionID = slotQuestion
 			}
 		}
 		var replyChat, replyMsg any
@@ -295,6 +334,26 @@ func (s *Store) AcceptCorrectionMessage(ctx context.Context, expectedOffset, nex
 		id, e := r.LastInsertId()
 		if e != nil {
 			return nil, safeLedger(ctx, e)
+		}
+		if questionID != nil {
+			// One answer owns a question across explicit/implicit routes and
+			// restarts; another member cannot steal the initiator's own slot.
+			r, err := tx.ExecContext(ctx, `UPDATE correction_questions SET consumed=1 WHERE event_id=? AND consumed=0`, *questionID)
+			if err != nil {
+				return nil, safeLedger(ctx, err)
+			}
+			n, err := r.RowsAffected()
+			if err != nil {
+				return nil, safeLedger(ctx, err)
+			}
+			if n == 1 {
+				if _, e = tx.ExecContext(ctx, `INSERT INTO correction_answers(event_id,question_event_id) VALUES(?,?)`, id, *questionID); e != nil {
+					return nil, safeLedger(ctx, e)
+				}
+			}
+			if _, e = tx.ExecContext(ctx, `DELETE FROM correction_slots WHERE question_event_id=?`, *questionID); e != nil {
+				return nil, safeLedger(ctx, e)
+			}
 		}
 		if sourceID == nil {
 			if _, e = tx.ExecContext(ctx, `INSERT INTO correction_outcomes(event_id,kind,version) VALUES(?,'unresolved','intake-v1')`, id); e != nil {

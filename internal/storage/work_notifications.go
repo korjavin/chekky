@@ -87,6 +87,8 @@ type DeliveryOutcome struct {
 	// Optional actual Telegram send result; never fill for failed/ambiguous
 	// sends or reactions. Old callers without a sent ID remain unchanged.
 	SentReference *SentReference
+	// Actual confirmed Telegram Message.date, optional for older transports.
+	SentAt time.Time
 }
 
 const notificationColumns = `id,stable_key,source_id,result_attempt_id,chat_id,message_id,kind,payload,capture_failure,state,attempts,token,attempted_at,next_at,reason`
