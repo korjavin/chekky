@@ -12,7 +12,7 @@ A family (or any small household) that wants to know what it spends on
 groceries, household, personal care and the rest, but won't keep a budget app
 up to date by hand.
 
-## How it works
+## How it will work
 
 1. Create a private Telegram group just for receipts and add the bot.
 2. Anyone in the group sends a photo of a receipt, as a normal photo. Albums
@@ -36,12 +36,13 @@ That's it. No commands, no forms, no app to install.
 
 ## Status
 
-First version: capturing and reading photo receipts in one family group.
+**Not live yet.** The first version is being rolled out now: capturing and
+reading photo receipts in one family group. The replies and off-site backup
+described above are how that first version is meant to work once it's live.
 
-Coming next:
+Planned next:
 - PDF and file receipts
 - Re-reading the whole month's receipts with improved models
-- Monthly spending overview by category
 
 ## For developers
 
