@@ -295,7 +295,11 @@ func TestWorkExtractionUsesExistingBoundResults(t *testing.T) {
 	}
 	now := time.Now().UTC()
 	c := workClaim(t, s, ExtractionJob, now)
-	a, e := s.BeginReceiptAttempt(ctx, id, "empty")
+	key, e := ReceiptAttemptKey(c)
+	if e != nil {
+		t.Fatal(e)
+	}
+	a, e := s.BeginReceiptAttempt(ctx, id, key)
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -311,6 +315,19 @@ func TestWorkExtractionUsesExistingBoundResults(t *testing.T) {
 	}
 	if _, e = s.ActiveReceiptResult(ctx, id); e != sql.ErrNoRows {
 		t.Fatal("empty fabricated useful", e)
+	}
+	if e = s.EnsureSourceWork(ctx, id, "v2"); e != nil {
+		t.Fatal(e)
+	}
+	v2 := workClaim(t, s, ExtractionJob, now)
+	if e = s.CompleteExtraction(ctx, v2, a.ID, now); e != ErrWorkEvidence {
+		t.Fatal("old-version result completed new job", e)
+	}
+	if r, e := s.JobReceiptResult(ctx, v2.Job.ID); e != nil || r != nil {
+		t.Fatal("old-version result recovered for new job", e)
+	}
+	if e = s.ParkJob(ctx, v2, ReasonConfig, now); e != nil {
+		t.Fatal(e)
 	}
 	other := sourceFixture()
 	other.Key.MessageID = 2
@@ -338,7 +355,11 @@ func TestWorkExtractionUsesExistingBoundResults(t *testing.T) {
 			t.Fatal(e)
 		}
 		claim := workClaim(t, s, ExtractionJob, now)
-		a, e = s.BeginReceiptAttempt(ctx, id, tc.name)
+		key, e = ReceiptAttemptKey(claim)
+		if e != nil {
+			t.Fatal(e)
+		}
+		a, e = s.BeginReceiptAttempt(ctx, id, key)
 		if e != nil {
 			t.Fatal(e)
 		}
@@ -371,6 +392,50 @@ func TestWorkExtractionUsesExistingBoundResults(t *testing.T) {
 	snap, e := s.SourceWork(ctx, id)
 	if e != nil || snap.LatestResultStatus != "useful" || snap.UsefulResultAttemptID == nil || *snap.UsefulResultAttemptID != active.Attempt.ID {
 		t.Fatal("snapshot result binding", e)
+	}
+}
+
+func TestWorkPersistedResultRecoveredForSameJobAfterLeaseCrash(t *testing.T) {
+	ctx, dir := context.Background(), t.TempDir()
+	s := openTest(t, dir)
+	id, in := storedReceiptFixture(t, s, dir)
+	if e := s.EnsureSourceWork(ctx, id, "v1"); e != nil {
+		t.Fatal(e)
+	}
+	now := time.Now().UTC()
+	old := workClaim(t, s, ExtractionJob, now)
+	key, e := ReceiptAttemptKey(old)
+	if e != nil {
+		t.Fatal(e)
+	}
+	a, e := s.BeginReceiptAttempt(ctx, id, key)
+	if e != nil {
+		t.Fatal(e)
+	}
+	r := receiptResultFixture(t, in, receiptNulls, receiptRow, true, 200, "end_turn")
+	if _, e = s.FinishReceiptAttempt(ctx, a.ID, r); e != nil {
+		t.Fatal(e)
+	}
+	s.Close()
+	s = openTest(t, dir)
+	now = now.Add(time.Minute)
+	if n, e := s.ReclaimExpired(ctx, now); e != nil || n != 1 {
+		t.Fatal(n, e)
+	}
+	current := workClaim(t, s, ExtractionJob, now)
+	nextKey, e := ReceiptAttemptKey(current)
+	if e != nil || nextKey == key {
+		t.Fatal("provider retry key reused", e)
+	}
+	saved, e := s.JobReceiptResult(ctx, current.Job.ID)
+	if e != nil || saved == nil || saved.Attempt.ID != a.ID {
+		t.Fatal("persisted job evidence not recovered", e)
+	}
+	if e = s.CompleteExtraction(ctx, old, a.ID, now); e != ErrStaleClaim {
+		t.Fatal("stale result completion allowed", e)
+	}
+	if e = s.CompleteExtraction(ctx, current, saved.Attempt.ID, now); e != nil {
+		t.Fatal("same-job prior-claim evidence rejected", e)
 	}
 }
 

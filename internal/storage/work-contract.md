@@ -16,6 +16,7 @@ EnsureSourceWork(ctx context.Context, sourceID int64, extractionVersion string) 
 ReconcileSavedSources(ctx context.Context, extractionVersion string) error
 ClaimDue(ctx context.Context, now, leaseUntil time.Time, kinds []JobKind) (*Claim, error)
 Job(ctx context.Context, id int64) (Job, error)
+JobReceiptResult(ctx context.Context, jobID int64) (*ReceiptRecord, error)
 CompleteExtraction(ctx context.Context, c Claim, attemptID int64, now time.Time) error
 PrepareArchive(ctx context.Context, c Claim, key string, now time.Time) error
 CompleteArchive(ctx context.Context, c Claim, v VerifiedArchive, now time.Time) error
@@ -49,11 +50,22 @@ new random token. All claim mutations use the database identity/token and requir
 ReclaimExpired atomically moves expired running jobs to retry, clearing tokens.
 It returns the affected count. No renewal or scheduler loop is supplied: choose
 a bounded operation timeout shorter than the lease. Failed stale completion
-does not discard an already persisted .6 result: the next worker can locate and
-reuse that evidence using existing ReceiptResult/PendingReceiptAttempts APIs.
+does not discard an already persisted .6 result: the next worker calls
+JobReceiptResult(jobID), which returns the latest result for exactly that job,
+or nil if none exists. Inspect its status before completing, retrying or parking.
+Legacy unbound results cannot silently complete new versioned jobs.
 
 CompleteExtraction references an EXISTING .6 receipt_results attempt bound to the
-same source and hash. Useful, terminal empty and unsupported complete the job;
+same source, hash and immutable job/version identity. The exported function
+`ReceiptAttemptKey(c Claim) (string, error)` returns `work:<jobID>:<claimToken>`;
+pass that key to existing .6 BeginReceiptAttempt BEFORE inference. It is stable
+within a claim and changes across claims, preserving distinct provider retries.
+CompleteExtraction requires that exact job-ID prefix and a 64-digit lowercase
+hex token suffix in the persisted attempt key. Results from an earlier claim of
+the SAME job can recover after lease expiry, while another version's job ID
+cannot complete this job. A caller still selects the matching extractor for the
+opaque version; storage does not infer provider configuration from results.
+Useful, terminal empty and unsupported complete the job;
 empty/unsupported never fabricate an active useful result. Error and non-useful
 partial return `ErrWorkNonTerminal`: runtime must retry or park, never blame the
 photo for a provider failure. Existing .6 exact money/provenance remains intact.
@@ -80,6 +92,9 @@ operator-controlled parked → retry, retaining archive key and attempts, with
 ReasonOperatorRecovery. Reclaim uses ReasonLeaseExpired. Codes are closed local
 constants; arbitrary strings are rejected. Runtime enforces its retry budget and
 maps adapter failures to these codes, with no raw error text.
+To enumerate pending/retry/parked failures and their recovery IDs, call existing
+Sources(ctx), then SourceWork(ctx, source.ID) for each source and inspect Jobs
+(State, Reason, NextAt, ID). No raw SQL is required; this includes archive failures.
 
 ```go
 EnsureNotification(ctx context.Context, in NotificationIntent) (Notification, error)

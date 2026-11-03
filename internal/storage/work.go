@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"errors"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -87,6 +88,61 @@ type VerifiedArchive struct {
 	Size       int64
 	Key        string
 	VerifiedAt time.Time
+}
+
+func workAttemptPrefix(jobID int64) string { return "work:" + strconv.FormatInt(jobID, 10) + ":" }
+func validWorkToken(token string) bool {
+	if len(token) != 64 {
+		return false
+	}
+	for _, c := range token {
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
+			return false
+		}
+	}
+	return true
+}
+
+// ReceiptAttemptKey binds a .6 attempt to this immutable job/version, while a
+// new claim gets a distinct provider attempt. Pass it to BeginReceiptAttempt.
+func ReceiptAttemptKey(c Claim) (string, error) {
+	if c.Job.ID < 1 || c.Job.Kind != ExtractionJob || !validWorkToken(c.Token) {
+		return "", ErrWorkInvalid
+	}
+	return workAttemptPrefix(c.Job.ID) + c.Token, nil
+}
+func jobAttemptKey(jobID int64, key string) bool {
+	prefix := workAttemptPrefix(jobID)
+	return strings.HasPrefix(key, prefix) && validWorkToken(strings.TrimPrefix(key, prefix))
+}
+
+// JobReceiptResult locates the latest persisted result for exactly this job's
+// source/hash/version after a crash before CompleteExtraction. nil means absent.
+func (s *Store) JobReceiptResult(ctx context.Context, jobID int64) (*ReceiptRecord, error) {
+	j, e := s.Job(ctx, jobID)
+	if e != nil {
+		return nil, e
+	}
+	if j.Kind != ExtractionJob {
+		return nil, ErrWorkInvalid
+	}
+	var id int64
+	var key string
+	e = s.db.QueryRowContext(ctx, `SELECT a.id,a.attempt_key FROM receipt_attempts a JOIN receipt_results r ON r.attempt_id=a.id WHERE a.source_id=? AND a.source_sha256=? AND a.attempt_key GLOB ? ORDER BY a.id DESC LIMIT 1`, j.SourceID, j.SourceSHA256, workAttemptPrefix(j.ID)+"*").Scan(&id, &key)
+	if e == sql.ErrNoRows {
+		return nil, nil
+	}
+	if e != nil {
+		return nil, ErrLedger
+	}
+	if !jobAttemptKey(j.ID, key) {
+		return nil, ErrWorkEvidence
+	}
+	r, e := s.ReceiptResult(ctx, id)
+	if e != nil {
+		return nil, ErrLedger
+	}
+	return &r, nil
 }
 
 func workToken() (string, error) {
@@ -271,10 +327,10 @@ func (s *Store) CompleteExtraction(ctx context.Context, c Claim, attemptID int64
 	if j.Kind != ExtractionJob {
 		return ErrWorkInvalid
 	}
-	var status, hash string
+	var status, hash, key string
 	var source int64
-	e = tx.QueryRowContext(ctx, `SELECT r.status,a.source_id,a.source_sha256 FROM receipt_results r JOIN receipt_attempts a ON a.id=r.attempt_id WHERE r.attempt_id=?`, attemptID).Scan(&status, &source, &hash)
-	if e != nil || source != j.SourceID || hash != j.SourceSHA256 {
+	e = tx.QueryRowContext(ctx, `SELECT r.status,a.source_id,a.source_sha256,a.attempt_key FROM receipt_results r JOIN receipt_attempts a ON a.id=r.attempt_id WHERE r.attempt_id=?`, attemptID).Scan(&status, &source, &hash, &key)
+	if e != nil || source != j.SourceID || hash != j.SourceSHA256 || !jobAttemptKey(j.ID, key) {
 		return ErrWorkEvidence
 	}
 	if status != "useful" && status != "empty" && status != "unsupported" {
