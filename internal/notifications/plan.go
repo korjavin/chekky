@@ -53,7 +53,7 @@ func (a Action) Valid() bool {
 	}
 	switch a.Kind {
 	case Reply:
-		return a.Emoji == "" && a.Text != "" && utf8.ValidString(a.Text) && utf8.RuneCountInString(a.Text) <= MaxTextRunes && plain(a.Text, MaxTextRunes) == a.Text && !strings.ContainsAny(a.Text, "<>[]{}*_`@&/\\|")
+		return a.Emoji == "" && a.Text != "" && utf8.ValidString(a.Text) && utf8.RuneCountInString(a.Text) <= MaxTextRunes && plain(a.Text, MaxTextRunes) == a.Text && !strings.ContainsAny(a.Text, "<>[]{}*_`@&/\\|#$+")
 	case Reaction:
 		return a.Text == "" && (a.Emoji == "" || a.Emoji == StoredEmoji || a.Emoji == ExtractedEmoji)
 	}
@@ -216,7 +216,7 @@ func useful(s SourceSnapshot, r ResultSnapshot) bool {
 		return false
 	}
 	n, _ := acceptedRows(r)
-	return n > 0 || exactDecimal.MatchString(r.total) || clean(r.merchant, 80) != "" || validDate(r.date) || currencyCode.MatchString(r.currency)
+	return n > 0 || exactDecimal.MatchString(r.total) || cleanMerchant(r.merchant) != "" || validDate(r.date) || currencyCode.MatchString(r.currency)
 }
 
 func validDate(s string) bool { _, err := time.Parse("2006-01-02", s); return err == nil }
@@ -271,7 +271,7 @@ func replyText(s SourceSnapshot, r ResultSnapshot) string {
 		parts = append(parts, "похоже: "+category)
 	}
 	// Free text is last and bounded, after count/amount/closed taxonomy.
-	if merchant := clean(r.merchant, 80); merchant != "" {
+	if merchant := cleanMerchant(r.merchant); merchant != "" {
 		parts = append(parts, "магазин: "+merchant)
 	}
 	if validDate(r.date) {
@@ -281,7 +281,7 @@ func replyText(s SourceSnapshot, r ResultSnapshot) string {
 }
 
 // clean removes controls, bidi/format characters and markup/link/mention
-// delimiters. No untrusted text can create entities, previews or hidden mentions.
+// delimiters. Free-text merchants additionally remove automatic entity syntax.
 func clean(s string, limit int) string {
 	s = strings.Map(func(r rune) rune {
 		if strings.ContainsRune("<>[](){}*_`@&:/\\|", r) {
@@ -290,6 +290,20 @@ func clean(s string, limit int) string {
 		return r
 	}, s)
 	return plain(s, limit)
+}
+
+// The merchant is the only free-text value rendered in replies. Remove domain,
+// hashtag/cashtag syntax and numeric phone content even without parse_mode:
+// Telegram can recognize automatic entities in otherwise plain text. Exact
+// typed amounts and dates are formatted separately and never passed here.
+func cleanMerchant(s string) string {
+	s = strings.Map(func(r rune) rune {
+		if unicode.IsNumber(r) || strings.ContainsRune(".#$+", r) {
+			return ' '
+		}
+		return r
+	}, s)
+	return clean(s, 80)
 }
 
 func plain(s string, limit int) string {

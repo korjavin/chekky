@@ -169,6 +169,42 @@ func TestUntrustedStringsAreBoundedAndNotCommands(t *testing.T) {
 	}
 }
 
+func TestMerchantAutomaticEntitySyntaxIsRemoved(t *testing.T) {
+	for _, tc := range []struct{ merchant, want string }{
+		{"rewe.de", "rewe de"},
+		{"evil-shop.ru", "evil-shop ru"},
+		{"#promo", "promo"},
+		{"$BTC", "BTC"},
+		{"Shop +49 123456789", "Shop"},
+		{"Shop 0049-123456789", "Shop -"},
+		{"Shop １２３４５６７８９", "Shop"},
+	} {
+		t.Run(tc.merchant, func(t *testing.T) {
+			r := resultInput()
+			r.Merchant = ptr(tc.merchant)
+			actions := Plan(NewSourceSnapshot(sourceInput()), NewResultSnapshot(r), nil)
+			if text := textOf(actions); text != "Удалось прочитать часть данных: магазин: "+tc.want+"." {
+				t.Fatalf("automatic entity syntax retained: %q", text)
+			}
+			for _, a := range actions {
+				if !a.Valid() {
+					t.Fatal("sanitized action invalid")
+				}
+			}
+		})
+	}
+	r := resultInput()
+	r.Merchant = ptr("+49 123456789")
+	if actions := Plan(NewSourceSnapshot(sourceInput()), NewResultSnapshot(r), nil); textOf(actions) != "" || emojiOf(actions) != StoredEmoji {
+		t.Fatal("phone-only merchant became a useful reply")
+	}
+	// Digits in accepted item names still count: row names are never rendered.
+	r.Rows = []RowInput{{Accepted: true, Name: ptr("123"), Category: "other"}}
+	if text := textOf(Plan(NewSourceSnapshot(sourceInput()), NewResultSnapshot(r), nil)); !strings.Contains(text, "позиций: 1") {
+		t.Fatal("merchant policy affected accepted row counting")
+	}
+}
+
 func TestSnapshotsCopyAndActionsHaveStableIdentity(t *testing.T) {
 	si, ri := sourceInput(), resultInput()
 	si.ReactionsKnown = true
