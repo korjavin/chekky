@@ -75,6 +75,8 @@ const (
 	ResultPartial  ResultState = "partial"
 	// ResultEmpty is a validated, completed, genuinely empty extraction only.
 	ResultEmpty ResultState = "empty"
+	// ResultPDFRejected requires verified, nonretryable typed document rejection.
+	ResultPDFRejected ResultState = "pdf_rejected"
 	// ResultOperator includes provider/auth/outage/refusal/truncation failures.
 	// Such failures never invite the user to take a better photo.
 	ResultOperator ResultState = "operator"
@@ -89,16 +91,29 @@ type RowInput struct {
 }
 
 type ResultInput struct {
-	ID       string
-	SourceID string
-	Durable  bool
-	State    ResultState
-	Merchant *string
-	Date     *string
-	Total    *string
-	Currency *string
-	Rows     []RowInput
+	ID           string
+	SourceID     string
+	Durable      bool
+	State        ResultState
+	Merchant     *string
+	Date         *string
+	Total        *string
+	Currency     *string
+	Rows         []RowInput
+	PDFRejection PDFRejection
 }
+
+// PDFRejection is mapped only from the adapter's typed, provenance-bound result,
+// never from provider message text. Only request size is emitted by v1.
+type PDFRejection string
+
+const (
+	PDFRequestSize       PDFRejection = "request_size"
+	PDFPageLimit         PDFRejection = "page_limit"
+	PDFContextLimit      PDFRejection = "context_limit"
+	PDFInvalidDocument   PDFRejection = "invalid_document"
+	PDFEncryptedDocument PDFRejection = "encrypted_document"
+)
 
 type resultRow struct {
 	name, category string
@@ -111,6 +126,7 @@ type ResultSnapshot struct {
 	state                           ResultState
 	merchant, date, total, currency string
 	rows                            []resultRow
+	pdfRejection                    PDFRejection
 }
 
 func NewResultSnapshot(in ResultInput) ResultSnapshot {
@@ -121,7 +137,7 @@ func NewResultSnapshot(in ResultInput) ResultSnapshot {
 		return *s
 	}
 	r := ResultSnapshot{id: in.ID, sourceID: in.SourceID, durable: in.Durable, state: in.State,
-		merchant: value(in.Merchant), date: value(in.Date), total: value(in.Total), currency: value(in.Currency)}
+		merchant: value(in.Merchant), date: value(in.Date), total: value(in.Total), currency: value(in.Currency), pdfRejection: in.PDFRejection}
 	for _, row := range in.Rows {
 		r.rows = append(r.rows, resultRow{value(row.Name), row.Category, row.Accepted})
 	}

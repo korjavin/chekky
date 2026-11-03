@@ -1,0 +1,113 @@
+package notifications
+
+import (
+	"strings"
+	"testing"
+)
+
+func TestPDFNotificationsKeepKindAndAcceptedResultPolicy(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		state       ResultState
+		change      func(*ResultInput)
+		text, emoji string
+	}{
+		{"pending", ResultPending, nil, "", StoredEmoji},
+		{"operator", ResultOperator, func(r *ResultInput) { r.Total = ptr("12.30") }, "", StoredEmoji},
+		{"empty", ResultEmpty, nil, "PDF сохранён, но прочитать данные чека не удалось. Пришлите фото чека.", StoredEmoji},
+		{"currency_only", ResultPartial, func(r *ResultInput) { r.Currency = ptr("EUR") }, "", StoredEmoji},
+		{"null", ResultPartial, nil, "", StoredEmoji},
+		{"header", ResultPartial, func(r *ResultInput) { r.Total = ptr("-123456789012.000001") }, "сумма 123456789012,000001 EUR (по умолчанию)", ExtractedEmoji},
+		{"named_row", ResultPartial, func(r *ResultInput) { r.Rows = []RowInput{named("groceries")} }, "позиций: 1, похоже: продукты", ExtractedEmoji},
+		{"unnamed_row", ResultPartial, func(r *ResultInput) { r.Rows = []RowInput{{Accepted: true, Category: "groceries"}} }, "", StoredEmoji},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, r := sourceInput(), resultInput()
+			s.Kind = PDF
+			r.State = tc.state
+			if tc.change != nil {
+				tc.change(&r)
+			}
+			ss, rs := NewSourceSnapshot(s), NewResultSnapshot(r)
+			a := Plan(ss, rs, nil)
+			if ss.data.Kind != PDF || emojiOf(a) != tc.emoji || (tc.text == "" && textOf(a) != "") || (tc.text != "" && !strings.Contains(textOf(a), tc.text)) {
+				t.Fatal("wrong native PDF plan")
+			}
+			if strings.Contains(textOf(a), "пока не поддерживается") || len(HistoricalReplies(ss, rs)) != 0 {
+				t.Fatal("native PDF used historical deferred/photo reply")
+			}
+		})
+	}
+}
+
+func TestPDFTypedRejectionMappingAndQuietInvalidSnapshots(t *testing.T) {
+	// Reserved enums exercise local dispatch only, not live provider detection.
+	for _, reason := range []PDFRejection{PDFRequestSize, PDFPageLimit, PDFContextLimit, PDFInvalidDocument, PDFEncryptedDocument} {
+		t.Run(string(reason), func(t *testing.T) {
+			s, r := sourceInput(), resultInput()
+			s.Kind = PDF
+			r.State = ResultPDFRejected
+			r.PDFRejection = reason
+			ss, rs := NewSourceSnapshot(s), NewResultSnapshot(r)
+			if textOf(Plan(ss, rs, nil)) == "" || emojiOf(Plan(ss, rs, nil)) != StoredEmoji {
+				t.Fatal("typed rejection lost saved guidance")
+			}
+			for _, change := range []func(*ResultInput){
+				func(r *ResultInput) { r.Durable = false },
+				func(r *ResultInput) { r.SourceID = "foreign" },
+				func(r *ResultInput) { r.State = ResultOperator },
+				func(r *ResultInput) { r.PDFRejection = "unknown" },
+				func(r *ResultInput) { r.Total = ptr("1.00") },
+				func(r *ResultInput) { r.Rows = []RowInput{named("groceries")} },
+			} {
+				bad := r
+				change(&bad)
+				if textOf(Plan(ss, NewResultSnapshot(bad), nil)) != "" {
+					t.Fatal("inconsistent rejection blamed file")
+				}
+			}
+			s.Capture = CaptureFailed
+			if textOf(Plan(NewSourceSnapshot(s), rs, nil)) != "Не удалось сохранить файл. Попробуйте отправить его ещё раз." {
+				t.Fatal("capture failure claimed saved")
+			}
+		})
+	}
+}
+
+func TestPDFAndPhotoMixedAlbumAggregate(t *testing.T) {
+	photo, pdf := sourceInput(), sourceInput()
+	photo.AlbumID = "mixed"
+	pdf.ID = "s2"
+	pdf.MessageID = 11
+	pdf.Kind = PDF
+	pdf.AlbumID = "mixed"
+	pr, dr := resultInput(), resultInput()
+	pr.Total = ptr("1.00")
+	dr.ID = "r2"
+	dr.SourceID = "s2"
+	dr.Rows = []RowInput{named("groceries")}
+	ps, ds := NewSourceSnapshot(photo), NewSourceSnapshot(pdf)
+	for _, state := range []ResultState{ResultPending, ResultOperator, ResultEmpty, ResultAccepted} {
+		dr.State = state
+		if state == ResultEmpty {
+			dr.Rows = nil
+		} else {
+			dr.Rows = []RowInput{named("groceries")}
+		}
+		prs, drs := NewResultSnapshot(pr), NewResultSnapshot(dr)
+		album := NewAlbumSnapshot("mixed", []AlbumMember{{Source: ps, Result: prs}, {Source: ds, Result: drs}})
+		a := Plan(ds, drs, &album)
+		want := StoredEmoji
+		if state == ResultAccepted {
+			want = ExtractedEmoji
+		}
+		if emojiOf(a) != want {
+			t.Fatal("mixed album success ignored PDF state")
+		}
+		for _, action := range a {
+			if action.Kind == Reaction && action.MessageID != photo.MessageID {
+				t.Fatal("aggregate lost canonical target")
+			}
+		}
+	}
+}
