@@ -293,6 +293,10 @@ proposal; old item IDs never receive a fresh revision and intervening edits rema
 intact. Legacy context without a typed proposal gets one bounded interpretation
 of the new answer plus original request/question against the current receipt;
 only an unambiguous complete linked change may be recovered.
+Without a typed baseline, storage sets trusted `AnswerContext.RecoveryUnsafe`
+after an intervening overlay or when multiple useful machine results make the
+original baseline uncertain. An affirmative then asks for a fresh instruction;
+legacy recovery cannot overwrite intervening corrections or borrow current IDs.
 
 `CorrectionResult` is an opaque in-process capability with no public mutable
 fields. Call `result.Checked() (haiku.CorrectionDecision, error)` before using it.

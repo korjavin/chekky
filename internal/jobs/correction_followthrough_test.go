@@ -263,12 +263,12 @@ func TestCorrectionNewConversationSupersedesOnlyImplicit(t *testing.T) {
 }
 
 func TestCorrectionStaleProposalDoesNotOverwriteOverlayOrMachine(t *testing.T) {
-	for _, mode := range []string{"overlay", "machine"} {
+	for _, mode := range []string{"overlay", "machine", "legacy_overlay", "legacy_machine"} {
 		t.Run(mode, func(t *testing.T) {
 			h, s := followthroughReceipt(t)
 			ctx := context.Background()
-			pendingCategoryQuestion(t, h, true, telegram.OutputSent, true)
-			if mode == "overlay" {
+			pendingCategoryQuestion(t, h, !strings.HasPrefix(mode, "legacy"), telegram.OutputSent, true)
+			if strings.HasSuffix(mode, "overlay") {
 				correctionMessage(h, 22, 988, 1050, "аптека", botReply(900, ""))
 				must(t, h.r.WorkCorrection(ctx))
 			} else {
@@ -283,6 +283,10 @@ func TestCorrectionStaleProposalDoesNotOverwriteOverlayOrMachine(t *testing.T) {
 			}
 			before, err := h.r.Store.EffectiveReceipt(ctx, s.ID)
 			must(t, err)
+			interpreter(h, func(*http.Request) (*http.Response, error) {
+				t.Error("stale affirmative reached provider without a safe baseline")
+				return response(200, correctionJSON("apply", "", &corrections.Patch{Category: cf("clothing")})), nil
+			})
 			correctionMessage(h, 23, 987, 1100, "Да", botReply(901, ""))
 			must(t, h.r.WorkCorrection(ctx))
 			after, err := h.r.Store.EffectiveReceipt(ctx, s.ID)
@@ -291,8 +295,13 @@ func TestCorrectionStaleProposalDoesNotOverwriteOverlayOrMachine(t *testing.T) {
 				t.Fatal("stale proposal overwrote current receipt")
 			}
 			eventID := int64(2)
-			if mode == "overlay" {
+			if strings.HasSuffix(mode, "overlay") {
 				eventID = 3
+			}
+			answer, err := h.r.Store.CorrectionAnswerContext(ctx, eventID)
+			must(t, err)
+			if strings.HasPrefix(mode, "legacy") && (answer == nil || !answer.RecoveryUnsafe) {
+				t.Fatal("legacy history guard missing")
 			}
 			out, err := h.r.Store.CorrectionOutcome(ctx, eventID)
 			must(t, err)

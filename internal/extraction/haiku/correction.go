@@ -191,7 +191,13 @@ func (c *Client) InterpretCorrection(ctx context.Context, input CorrectionInput)
 		}
 		var old *correctionSnapshot
 		var patch *corrections.Patch
-		stale := false
+		stale := a.RecoveryUnsafe
+		if a.Proposal == nil && a.RecoveryUnsafe && corrections.Affirmative(input.Text) {
+			// Legacy evidence has no saved full revision. Intervening overlays
+			// or multiple machine baselines cannot safely recover an old patch.
+			d.Kind, d.Question = "clarify", "Данные чека изменились. Какое исправление нужно применить сейчас?"
+			return finish(nil)
+		}
 		if p := a.Proposal; p != nil {
 			baseline, e := correctionBaseline(p.Snapshot)
 			if e != nil || p.Snapshot.Revision.SourceID != input.Snapshot.Revision.SourceID || validateCorrectionPatch(p.Patch, baseline.Items) != nil {

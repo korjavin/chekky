@@ -19,6 +19,8 @@ type AnswerContext struct {
 	OriginalText string    `json:"original_text"`
 	OriginalTime time.Time `json:"original_time"`
 	Proposal     *Proposal `json:"proposal,omitempty"`
+	// Trusted history guard for legacy recovery without an original baseline.
+	RecoveryUnsafe bool `json:"recovery_unsafe,omitempty"`
 }
 
 // Affirmative accepts only a whole affirmative token with surrounding punctuation.
