@@ -64,7 +64,7 @@ Tables through migration 005 are `sources`, `attempts`, `telegram_inbox`,
 token-fenced leases and durable notification attempts without changing or
 backfilling source metadata, originals or result evidence. Keep this ledger with
 the existing database. Storage/.17 owns the schema and ledger; .7 owns runtime
-scheduling and wiring, with no migration006. The exact integration API is in the
+scheduling and wiring. The exact integration API is in the
 [work ledger contract](../internal/storage/work-contract.md).
 Storage writes go through typed methods; there is no public raw DB handle.
 `RecordSource` stores provenance, capture status and nullable hash/path/size;
@@ -73,6 +73,134 @@ stored state. Use `BlobStore.Capture` for ingestion, rather than inserting store
 metadata directly. Source identity is `(chat_id, message_id, attachment_index)`.
 Repeated bytes/file IDs remain distinct occurrences. Received time and identity
 are immutable, as is all stored-source metadata. Unknown fields stay SQL NULL.
+
+## Correction storage contract (ck-zrg.1)
+
+Migration `006_corrections.sql` adds private correction intake, next-message
+slots/dedup journals, bot message references, append-only revisions and one outcome
+per event. It does not backfill historical summaries or change migrations001–005,
+source/metadata/raw results, photo/PDF versions, or existing notification payloads.
+These are storage APIs for the interpreter and Telegram integration children;
+the current Telegram runtime does not call them yet.
+
+| Consumer operation | Exported contract |
+| --- | --- |
+| Accept a source and its next-message slot | `Store.AcceptTelegramWithEligibility(ctx, expectedOffset, nextOffset, source, chatType, size, metadata, SourceEligibility{Ambiguous: ...})` |
+| Accept/resolve human text and commit polling offset | `Store.AcceptCorrectionMessage(ctx, expectedOffset, nextOffset, HumanMessage) (*CorrectionEvent, error)` |
+| Read a durable event / confirmed bot mapping | `Store.CorrectionEvent(ctx, eventID)` / `Store.BotMessageReference(ctx, MessageKey) (*SentReference, error)` |
+| Read the interpreter/summary/month snapshot | `Store.EffectiveReceipt(ctx, sourceID) (corrections.Snapshot, error)` |
+| Reserve bounded interpretation in source order | `Store.ClaimNextCorrection(ctx, now, leaseUntil) (*CorrectionClaim, error)` |
+| Apply validated patch and create one confirmation intent | `Store.ApplyCorrection(ctx, claim, expectedRevision, patch, InterpretationEvidence, now) (CorrectionOutcome, error)` |
+| Finish clarification / chatter / operator failure | `Store.FinishCorrection(ctx, claim, kind, question, InterpretationEvidence, now)`; kinds `clarification`, `no_correction`, `failed` |
+| Retry an operator failure or reinterpret after conflict | `Store.RetryCorrection(ctx, claim, Retry, now)` |
+| Read decision/output identity | `Store.CorrectionOutcome(ctx, eventID)`; `CorrectionOutcome.Key()` |
+| Enumerate and gate correction output | `Store.DueCorrectionOutputs(ctx, limit)` / `Store.MarkCorrectionOutputAttempted(ctx, eventID, now)` |
+| Commit correction output and optional actual sent reference | `Store.RecordCorrectionOutput(ctx, CorrectionOutputAttempt, DeliveryOutcome, now)` |
+| Commit existing summary success and optional actual sent reference | `Store.RecordOutcome(ctx, DeliveryAttempt, DeliveryOutcome, now)` |
+
+The caller must authorize the configured allowed group and actual human **before**
+private persistence. `HumanMessage` carries numeric `ChatID`, `MessageID`,
+`UpdateID`, `AuthorUserID`, `ChatType`, `SenderChat`, original Telegram `Date`,
+bounded private `Text`, and optional `Reply *MessageKey`. Storage rejects private
+chats, nonpositive authors/message IDs, sender_chat compatibility fakes, invalid
+time/UTF-8 and text above `corrections.MaxTextBytes` (16384 bytes). Empty text is
+the non-text authored-message seam: consume the own slot and advance the cursor
+without an interpreter event; retries of that consumption are deduplicated too.
+Whitespace/chatter still consumes the next-message slot.
+
+The source method derives eligibility only from its original captured
+`SourceMetadata` actual positive user, never a supplied historical enrichment.
+The caller opts only accepted photo/PDF submissions into this method (including
+image documents and generic/absent MIME accepted by existing ingress hints).
+They replace that user's own slot in the same chat; the original `AcceptTelegram`
+callers keep their current behavior.
+Re-delivered sources cannot rearm a consumed slot. Album members are counted by
+same chat, actual sender and media-group ID; multiple members or explicit
+`SourceEligibility.Ambiguous` produce `CorrectionEvent.Resolution="ambiguous"`
+with nil target. Without reply, the own next authored message consumes exactly
+once; another sender cannot consume it. Eligibility uses the inclusive interval
+`0 <= message.Date - source.ReceivedAt <= corrections.Window` (600 seconds),
+independent of processing time. Explicit reply resolves only a saved same-chat
+bot message mapping, from any authorized human and without the time limit;
+unmapped/wrong/foreign reply yields `invalid_reply` and never tries the own slot.
+`next`, `reply`, `expired`, `ambiguous`, `invalid_reply`, `unresolved` are the
+closed resolution values. A nil selected source is durable, with one `unresolved`
+output identity committed in the cursor transaction. Dedup binds both
+`(chat_id,message_id)` and `update_id`; conflicting replay returns
+`corrections.ErrConflict`. No provider call occurs during intake.
+
+`corrections.Patch` is provider-neutral. Each header (`Merchant`, `Date`, `Total`,
+`Currency`, `Category`) uses `corrections.Field`: `Present=false, Value=nil` omits;
+`Present=true` plus nonnil `Value` sets; `Present=true, Value=nil` clears. Omitted
+fields stay untouched. `Patch.Validate()` enforces UTF-8/nonblank merchant/item
+names up to512 bytes, exact decimal `-?(0|[1-9][0-9]{0,11})(\.[0-9]{1,6})?`,
+real canonical calendar dates `YYYY-MM-DD` (years0001–9999), uppercase three-letter
+currency codes and `corrections.ValidCategory`'s existing categories-v1 taxonomy.
+No floats, FX, inferred quantities or automatic total balancing are used.
+
+`Patch.Items` contains at most200 `corrections.ItemOperation` values. `Kind` is
+`add`, `change`, or `remove`; change/remove require a supplied snapshot `ID`,
+not a name/ordinal. Add has empty ID and a present nonnull name. `ItemPatch`
+allows name/quantity/unit-price/line-total/category changes, including clears of
+nullable values; a name cannot be cleared. Unknown/malformed/duplicate/conflicting
+targets fail the entire patch. `Patch.ResolveItems(current, newID)` validates
+membership and the resulting200-item bound; storage assigns added IDs itself.
+Any item operation saves the resolved **whole ordered list**, including empty
+lists, as an explicit override. Header-only edits leave rows live. IDs are
+`m:<machine-attempt>:<one-based-position>` or `u:<event>:<operation-position>`;
+they remain attached to the same effective item, including duplicate names.
+
+`corrections.Snapshot` exposes nullable effective headers/category, ordered
+`Items`, stable IDs, `Revision`, per-field user `Provenance`, `CurrencyProjection`
+and `SpendProjection`. `Revision` binds `SourceID`, `Overlay`,
+`MachineAttemptID` and `MachineResultSHA256`; pass the **entire trusted token**
+back to apply. Either a new correction revision or a new active machine result
+returns `corrections.ErrConflict`, including when item ordinals changed. The
+worker must reread/reinterpret within its retry budget; it must not swap in a
+fresh token for a patch interpreted against old values. Missing/pending useful
+baseline returns `corrections.ErrUnavailable`; claim waits without spending an
+interpreter attempt. Existing `ReceiptResult`/`ActiveReceiptResult` remain the
+immutable machine-evidence reads.
+
+Each accepted patch commits one append-only revision and one confirmation
+outcome in a transaction. Duplicate apply/finish returns the original outcome,
+even after a response was lost or the store reopened, and cannot append another
+revision/confirmation. `CorrectionOutcome.Key()` is `correction:<event>:revision:<n>`
+for confirmation, otherwise `correction:<event>:outcome`; wording never forms the
+identity. `InterpretationEvidence.Version` is an opaque1–128 character
+`[A-Za-z0-9._:-]` version and `Raw` is private, at most65536 bytes. Revisions
+retain the patch, active machine binding, cumulative overrides and evidence;
+provenance retains actual author, original Telegram time, event/revision and
+explicit-clear status, separate from extraction.
+
+Latest override per field wins. Later machine runs affect only unoverridden
+values. Receipt category set/clear is independent of row-derived category;
+category clear suppresses inference. Currency clear leaves effective currency
+NULL with user-clear provenance while the shared .20 projection yields
+EUR/`defaulted`; extracted currency cannot resurface after reopen/reprocessing.
+An explicit new currency projects as `currency.UserSelected`. The shared .21
+spend projection normalizes the effective signed header total without altering
+the extracted total, raw data or hashes.
+
+Claims serialize each source by intake ID, including explicit replies by different
+humans. `CorrectionClaim` has `EventID`/opaque `Token`; attempts are capped at
+`MaxCorrectionAttempts=3`, with leases up to10 minutes and retry delay up to24h.
+Retry uses the existing closed `Retry`/`Reason` vocabulary. Exhausted/interrupted
+work becomes silent `failed`; chatter's `no_correction` is also silent.
+Clarification retains one nonblank UTF-8 question of at most2048 bytes. Output
+enumeration limits are1–1000. The pre-send gate commits `attempted` before any
+send; crash/failed/ambiguous text is never blindly resent.
+
+`DeliveryOutcome.SentReference *SentReference` is optional and backward compatible.
+Supply only the actual confirmed numeric Telegram sent ID, same chat/source,
+and `SummaryReference`, `CorrectionSummaryReference` or `ClarificationReference`.
+Existing summary completion requires text with a machine result binding;
+correction output checks its durable outcome's source/type. Success and reference
+commit atomically; failed/ambiguous sends and reactions cannot create mappings.
+Unresolved guidance has no source and cannot map. Missing mapping reads return
+nil; legacy recovery is intentionally absent, so integration must clarify rather
+than guess ownership from usernames, models or nested replies. Never resend a
+historical summary merely to manufacture a mapping.
 
 Original capture requires a persistent local Linux filesystem supporting atomic
 `RENAME_NOREPLACE` and file/directory fsync; unsupported operations fail closed.

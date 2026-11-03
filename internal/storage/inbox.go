@@ -40,6 +40,20 @@ func (s *Store) TelegramOffset(ctx context.Context) (int64, error) {
 // expectedOffset detects accidental concurrent pollers in this process; the
 // runtime's local lock and Telegram 409 are the cross-process guards.
 func (s *Store) AcceptTelegram(ctx context.Context, expectedOffset, nextOffset int64, source *contracts.Source, chatType string, size *int64, metadata *contracts.SourceMetadata) error {
+	return s.acceptTelegram(ctx, expectedOffset, nextOffset, source, chatType, size, metadata, nil)
+}
+
+// SourceEligibility opts an authorized actual-human photo/PDF into the durable
+// next-message slot. Metadata supplies the actual sender; sender_chat is never
+// eligible. Ambiguous marks a known multi-source submission. Album members are
+// also detected automatically from their immutable media_group_id.
+type SourceEligibility struct{ Ambiguous bool }
+
+func (s *Store) AcceptTelegramWithEligibility(ctx context.Context, expectedOffset, nextOffset int64, source *contracts.Source, chatType string, size *int64, metadata *contracts.SourceMetadata, eligibility SourceEligibility) error {
+	return s.acceptTelegram(ctx, expectedOffset, nextOffset, source, chatType, size, metadata, &eligibility)
+}
+
+func (s *Store) acceptTelegram(ctx context.Context, expectedOffset, nextOffset int64, source *contracts.Source, chatType string, size *int64, metadata *contracts.SourceMetadata, eligibility *SourceEligibility) error {
 	if nextOffset < 0 || expectedOffset < 0 {
 		return fmt.Errorf("invalid Telegram offset")
 	}
@@ -101,6 +115,11 @@ func (s *Store) AcceptTelegram(ctx context.Context, expectedOffset, nextOffset i
 		}
 		if err != nil {
 			return err
+		}
+		if eligibility != nil {
+			if err = registerCorrectionSource(ctx, tx, id, eligibility.Ambiguous); err != nil {
+				return err
+			}
 		}
 	}
 	// Telegram may choose a new random update ID after a week without updates;
