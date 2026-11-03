@@ -101,9 +101,11 @@ Check repository Actions policy allows the declared package write permission and
 that an existing GHCR package grants this repository Actions write access. The
 source label links new packages to the repository. Do not add a broad token,
 production key, or make the package public to bypass authorization. Captured
-subprocess errors are suppressed; authorization errors get a fixed redacted
-message. Other failures identify the operation and exit code without echoing
-untrusted tool output. No successful artifact is uploaded on failure.
+registry push/pull/manifest errors are suppressed; registry authorization errors
+get a fixed redacted message. Credential-free git/build/test/vet failures name
+the actual operation and show bounded, sanitized diagnostics. Local subprocesses
+do not inherit the publish token, and known token values are redacted from their
+diagnostics as an extra guard. No successful artifact is uploaded on failure.
 
 Registry **pull** authorization is a separate explicit .15 preflight. Off-target
 verification above needs existing authorized read access if the package is

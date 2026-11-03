@@ -79,18 +79,22 @@ same-SHA digest evidence and verify registry pull authorization in ck-00h.15.
 An earlier publisher proof is not the launch image. Reinspect user,
 architecture, entrypoint, absence of ports and image contents for that image.
 
-**Before publishing each launch image**, run tests and vet on that same reviewed
-commit using the exact pinned compiler below. Root CI currently selects Go 1.22
-from `go.mod`; passing that CI alone does not test the shipped Go 1.27.3 binary.
-Run these on the build machine from the clean checkout root (no credentials).
-The source mount is read-only; module/build caches live only in each disposable
-builder container. Both commands must pass before publication, also after .7 or
-other runtime changes. Updating root CI is owned separately.
+**The publisher's pinned-builder test/vet steps are the authoritative publication
+gate** for each exact reviewed source SHA, including after .7 or other runtime
+changes. They use the Dockerfile-pinned compiler and shipped build settings.
+Root CI currently selects Go 1.22 from `go.mod`; passing it alone does not satisfy
+this gate for the shipped Go 1.27.3 binary. Updating root CI is owned separately.
+
+The optional manual equivalents below are for diagnosis on a development/build
+machine, not a second publication gate or a substitute for a successful publisher
+run. Use the clean selected checkout with no credentials. They match the
+publisher's CGO/GOOS/GOARCH and build flags; source is read-only and caches live
+only in each disposable builder container.
 
 ```sh
 CHEKKY_BUILD_IMAGE='docker.io/library/golang:1.27.3-bookworm@sha256:e482b31b5d30c31f9e495f4b8cbdf41429b2d74955dfbcd9c0a904483d738390'
-docker run --rm --platform linux/amd64 --mount "type=bind,source=$PWD,target=/src,readonly" --workdir /src --env GOTOOLCHAIN=local --env GOFLAGS=-mod=readonly "$CHEKKY_BUILD_IMAGE" go test ./...
-docker run --rm --platform linux/amd64 --mount "type=bind,source=$PWD,target=/src,readonly" --workdir /src --env GOTOOLCHAIN=local --env GOFLAGS=-mod=readonly "$CHEKKY_BUILD_IMAGE" go vet ./...
+docker run --rm --platform linux/amd64 --mount "type=bind,source=$PWD,target=/src,readonly" --workdir /src --env CGO_ENABLED=0 --env GOOS=linux --env GOARCH=amd64 --env GOTOOLCHAIN=local "$CHEKKY_BUILD_IMAGE" go test -mod=readonly -trimpath -buildvcs=false '-ldflags=-s -w -buildid=' ./...
+docker run --rm --platform linux/amd64 --mount "type=bind,source=$PWD,target=/src,readonly" --workdir /src --env CGO_ENABLED=0 --env GOOS=linux --env GOARCH=amd64 --env GOTOOLCHAIN=local "$CHEKKY_BUILD_IMAGE" go vet -mod=readonly -trimpath -buildvcs=false '-ldflags=-s -w -buildid=' ./...
 ```
 
 Local packaging verification at the base above passed: Docker amd64 build,

@@ -37,27 +37,50 @@ def digest(value):
     return value
 
 
-def run(args, *, env=None):
-    # Capture subprocess diagnostics: registry errors must never echo credentials.
-    result = subprocess.run(args, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+def run(args, *, env=None, registry=False, operation=None, failure=None):
+    label = operation or " ".join(args[:2])
+    command_env = dict(os.environ if env is None else env)
+    token = command_env.get("GITHUB_TOKEN", "")
+    # Local checks never need the publish token, even inside the publish step.
+    if not registry:
+        command_env.pop("GITHUB_TOKEN", None)
+    result = subprocess.run(args, env=command_env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     if result.returncode:
-        error = result.stderr.lower() + result.stdout.lower()
-        if any(word in error for word in (b"denied", b"unauthorized", b"forbidden")):
-            raise ValueError("registry authorization denied: check this repository's ephemeral packages:write permission and package Actions access; no credential fallback")
-        raise ValueError(f"{args[0]} {args[1]} failed (exit {result.returncode}); captured output suppressed")
+        if registry:
+            # Never expose registry/helper output, including non-auth failures.
+            error = result.stderr.lower() + result.stdout.lower()
+            if any(word in error for word in (b"denied", b"unauthorized", b"forbidden")):
+                raise ValueError(f"{label}: registry authorization denied (exit {result.returncode}); check this repository's ephemeral package permission and package Actions access; no credential fallback")
+            raise ValueError(f"{label} failed (exit {result.returncode}); registry output suppressed")
+        diagnostics = result.stdout + b"\n" + result.stderr
+        for secret in (token, os.environ.get("GITHUB_TOKEN", "")):
+            if secret:
+                diagnostics = diagnostics.replace(secret.encode(), b"[REDACTED]")
+        if b"\0" in diagnostics:
+            detail = "binary output omitted"
+        else:
+            detail = diagnostics.decode("utf-8", errors="replace")
+            detail = "".join(char for char in detail if char in "\n\t" or char.isprintable())
+            detail = detail.replace("::", ": :")  # Do not execute log workflow commands.
+            detail = ("[earlier output truncated]\n" + detail[-8192:]) if len(detail) > 8192 else detail
+        reason = (failure + "; ") if failure else ""
+        raise ValueError(f"{reason}{label} failed (exit {result.returncode})\n{detail.strip()}")
     return result.stdout
 
 
-def git(repository, *args):
-    return run(["git", "-C", str(repository), *args]).decode().strip()
+def git(repository, *args, failure=None):
+    return run(["git", "-C", str(repository), *args], operation="git " + args[0], failure=failure).decode().strip()
 
 
 def validate(repository, value):
     sha = source_sha(value)
-    require(git(repository, "cat-file", "-t", sha) == "commit", "selected object is not a commit")
+    require(git(repository, "cat-file", "-t", sha,
+                failure="selected SHA is invalid or not fetched; fetch origin/main history") == "commit",
+            "selected object is not a commit")
     require(git(repository, "rev-parse", sha + "^{commit}") == sha, "source resolution changed")
     # Full history comes from the trusted main checkout, with no persisted auth.
-    run(["git", "-C", str(repository), "merge-base", "--is-ancestor", sha, "refs/remotes/origin/main"])
+    git(repository, "merge-base", "--is-ancestor", sha, "refs/remotes/origin/main",
+        failure="selected SHA is not on fetched origin/main history, or origin/main is unavailable")
     require(sha in git(repository, "rev-list", "--first-parent", "refs/remotes/origin/main").splitlines(),
             "selected source must be a main-line commit, not an intermediate PR commit")
     return sha
@@ -95,13 +118,13 @@ def inspect_config(config, sha):
 
 
 def image_config(ref, env=None):
-    return json.loads(run(["docker", "image", "inspect", ref], env=env))[0]
+    return json.loads(run(["docker", "image", "inspect", ref], env=env, operation="docker image inspect"))[0]
 
 
 def exported_config_digest(ref, sha, env=None):
     # .Id is a manifest ID on Docker's containerd store, a config ID on classic
     # stores. Hash Docker's exported config bytes instead of assuming either.
-    raw = run(["docker", "image", "save", ref], env=env)
+    raw = run(["docker", "image", "save", ref], env=env, operation="docker image save")
     with tarfile.open(fileobj=io.BytesIO(raw)) as archive:
         manifests = json.load(archive.extractfile("manifest.json"))
         require(len(manifests) == 1, "expected one exported image")
@@ -124,7 +147,8 @@ def build(source, state, sha):
              "--mount", f"type=bind,source={source},target=/src,readonly", "--workdir", "/src",
              "--env", "CGO_ENABLED=0", "--env", "GOOS=linux", "--env", "GOARCH=amd64",
              "--env", "GOTOOLCHAIN=local", builder, "go", command, "-mod=readonly",
-             "-trimpath", "-buildvcs=false", "-ldflags=-s -w -buildid=", "./..."])
+             "-trimpath", "-buildvcs=false", "-ldflags=-s -w -buildid=", "./..."],
+            operation="pinned-builder go " + command)
         print(f"Pinned builder go {command} passed", flush=True)
     tag = IMAGE + ":" + sha
     run(["docker", "build", "--platform", PLATFORM, "--pull", "--provenance=false", "--sbom=false",
@@ -158,15 +182,17 @@ def remote(evidence, env=None, expected_digest=None):
     require(evidence["platform"] == PLATFORM, "wrong evidence platform")
     config_id = digest(evidence["config_digest"])
     ref = IMAGE + "@" + digest(expected_digest) if expected_digest else evidence["tag"]
-    raw = run(["docker", "buildx", "imagetools", "inspect", "--raw", ref], env=env)
+    raw = run(["docker", "buildx", "imagetools", "inspect", "--raw", ref], env=env,
+              registry=True, operation="docker buildx imagetools inspect")
     remote_digest = manifest_digest(raw, config_id)
     if expected_digest:
         require(remote_digest == expected_digest, "immutable manifest digest mismatch")
     immutable = IMAGE + "@" + remote_digest
     # Re-read by digest, then independently inspect the pulled runtime config.
-    pinned = run(["docker", "buildx", "imagetools", "inspect", "--raw", immutable], env=env)
+    pinned = run(["docker", "buildx", "imagetools", "inspect", "--raw", immutable], env=env,
+                 registry=True, operation="docker buildx imagetools inspect")
     require(manifest_digest(pinned, config_id) == remote_digest, "remote digest changed")
-    run(["docker", "pull", "--platform", PLATFORM, immutable], env=env)
+    run(["docker", "pull", "--platform", PLATFORM, immutable], env=env, registry=True)
     config = image_config(immutable, env)
     inspect_config(config, sha)
     require(exported_config_digest(immutable, sha, env) == config_id, "pulled config digest mismatch")
@@ -207,7 +233,7 @@ def publish(state, output, sha):
     require(run_id.isdecimal() and attempt.isdecimal(), "invalid workflow run identity")
     with tempfile.TemporaryDirectory(prefix="chekky-publication-") as temp:
         env = docker_auth(Path(temp))
-        run(["docker", "push", evidence["tag"]], env=env)
+        run(["docker", "push", evidence["tag"]], env=env, registry=True)
         print("Full-SHA GHCR tag pushed; verifying remote bytes", flush=True)
         evidence["image_digest"] = remote(evidence, env)
     evidence.update({
@@ -254,7 +280,7 @@ def main():
         require(evidence["run_id"] == args.run_id and evidence["run_url"] == REPOSITORY + "/actions/runs/" + args.run_id,
                 "artifact/run identity mismatch")
         validate(args.repository, args.source_sha)
-        dockerfile = run(["git", "-C", str(args.repository), "show", args.source_sha + ":Dockerfile"])
+        dockerfile = run(["git", "-C", str(args.repository), "show", args.source_sha + ":Dockerfile"], operation="git show")
         require(base_references(dockerfile.decode()) == [evidence["builder"], evidence["runtime"]],
                 "artifact bases differ from selected source")
         require(evidence["dockerfile_sha256"] == "sha256:" + hashlib.sha256(dockerfile).hexdigest(),
