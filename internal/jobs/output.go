@@ -127,6 +127,26 @@ func (r *Runtime) snapshots(ctx context.Context, w storage.SourceWorkSnapshot, e
 		evidence += ":done"
 		break
 	}
+	if policy.pdf && s.MediaGroupID != nil && *s.MediaGroupID != "" && !notifications.HasUsefulData(notifications.NewSourceSnapshot(si), notifications.NewResultSnapshot(ri)) {
+		// Preserve the old album acknowledgment identity while the upgrade is
+		// pending or has no useful data. This is NOT recognition result selection:
+		// resultID/ri.ID/fields above stay bound solely to the native job. The old
+		// deferred reply remains obsolete, including on operator failure/empty.
+		for _, j := range w.Jobs {
+			if j.Kind != storage.ExtractionJob || j.Version != ExtractionVersion || j.State != storage.JobDone || j.ResultAttemptID == nil {
+				continue
+			}
+			old, err := r.Store.JobReceiptResult(ctx, j.ID)
+			if err != nil {
+				return notifications.SourceSnapshot{}, notifications.ResultSnapshot{}, nil, "", err
+			}
+			if old != nil && old.Attempt.ID == *j.ResultAttemptID && (extractionPolicy{}).matches(s, j, old.Result) && old.Result.Status == "unsupported" && old.Result.Failure != nil && !old.Result.Failure.Retryable && old.Result.Headers == (haiku.ReceiptHeaders{}) && len(old.Result.Rows) == 0 {
+				ri.PDFDeferredID = sourceID(old.Attempt.ID)
+				evidence = ri.PDFDeferredID + ":unsupported:done"
+			}
+			break
+		}
+	}
 	return notifications.NewSourceSnapshot(si), notifications.NewResultSnapshot(ri), resultID, evidence, nil
 }
 

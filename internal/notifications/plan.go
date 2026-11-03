@@ -113,6 +113,15 @@ func resultIdentity(s SourceSnapshot, r ResultSnapshot) string {
 	return ""
 }
 
+// A saved-PDF upgrade does not acknowledge storage again merely because its
+// selected recognition job changed. This identity is never used for replies.
+func albumResultIdentity(s SourceSnapshot, r ResultSnapshot) string {
+	if s.data.Kind == PDF && r.sourceID == s.data.ID && r.pdfDeferredID != "" && !useful(s, r) {
+		return r.pdfDeferredID
+	}
+	return resultIdentity(s, r)
+}
+
 func desiredReaction(s SourceSnapshot, r ResultSnapshot) string {
 	if s.data.Capture != Captured {
 		return ""
@@ -176,7 +185,7 @@ func albumReaction(source SourceSnapshot, result ResultSnapshot, album *AlbumSna
 			Capture         CaptureState
 			Result          string
 			Useful, Deleted bool
-		}{s.ID, s.MessageID, s.Capture, resultIdentity(m.Source, m.Result), u, m.Deleted}))
+		}{s.ID, s.MessageID, s.Capture, albumResultIdentity(m.Source, m.Result), u, m.Deleted}))
 	}
 	if !found || target.data.ID == "" {
 		return SourceSnapshot{}, "", "", false
@@ -232,6 +241,10 @@ func useful(s SourceSnapshot, r ResultSnapshot) bool {
 	n, _ := acceptedRows(r)
 	return n > 0 || exactDecimal.MatchString(r.total) || cleanMerchant(r.merchant) != "" || validDate(r.date) || s.data.Kind == Photo && currencyCode.MatchString(r.currency)
 }
+
+// HasUsefulData exposes the planner's accepted, visible-data policy so runtime
+// album state and reaction identity use the same definition of useful output.
+func HasUsefulData(s SourceSnapshot, r ResultSnapshot) bool { return useful(s, r) }
 
 func validDate(s string) bool { _, err := time.Parse("2006-01-02", s); return err == nil }
 

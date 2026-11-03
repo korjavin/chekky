@@ -17,6 +17,7 @@ import (
 	"github.com/korjavin/chekky/internal/notifications"
 	"github.com/korjavin/chekky/internal/spend"
 	"github.com/korjavin/chekky/internal/storage"
+	"github.com/korjavin/chekky/internal/telegram"
 )
 
 func TestPDFProviderFailuresRemainOperatorOnly(t *testing.T) {
@@ -258,5 +259,60 @@ func TestPDFProgrammerProvenanceErrorsNeverBlameDocument(t *testing.T) {
 	copyResult.Provenance.SchemaVersion = haiku.ReceiptSchemaVersion
 	if policyFor(s).matches(s, job, copyResult) || reflect.DeepEqual(copyResult, record.Result) {
 		t.Fatal("wrong schema selected")
+	}
+}
+
+func TestPDFNonUsefulUpgradeDoesNotReacknowledgeAlbum(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		status   int
+		merchant string
+	}{
+		{"empty", 200, "null"},
+		{"provider", 503, "null"},
+		{"no_visible_header", 200, `"@@@"`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := setup(t)
+			ctx := context.Background()
+			photoData, photoFixture := h.data, h.fixture
+			s := savedPDF(h, 2, "mixed")
+			legacy, _ := seedLegacyPDF(h, s, storage.DeliverySent)
+			photo := h.capture(h.accept(1, "mixed", photoData, ""), photoData)
+			must(t, h.r.Store.EnsureSourceWork(ctx, photo.ID, ExtractionVersion))
+			pdfData, pdfFixture := h.data, h.fixture
+			h.data, h.fixture = photoData, photoFixture
+			must(t, h.r.WorkOne(ctx, storage.ExtractionJob))
+			h.data, h.fixture = pdfData, pdfFixture
+			seedLegacyAlbumStored(h, photo, s, *h.job(photo, storage.ExtractionJob).ResultAttemptID, *legacy.ResultAttemptID)
+			must(t, h.r.Reconcile(ctx))
+			h.fixture = fixtureWithReceipt(t, h.fixture, `{"complete":true,"merchant":`+tc.merchant+`,"date":null,"total":null,"currency":null,"rows":[]}`)
+			h.provider = func(*http.Request) (*http.Response, error) { return response(tc.status, h.fixture), nil }
+			must(t, h.r.WorkOne(ctx, storage.ExtractionJob))
+			job := pdfJob(h, s)
+			w, err := h.r.Store.SourceWork(ctx, s.ID)
+			must(t, err)
+			_, _, resultID, evidence, err := h.r.snapshots(ctx, w, storage.InboxEntry{ChatType: "group"})
+			must(t, err)
+			if evidence != sourceID(*legacy.ResultAttemptID)+":unsupported:done" {
+				t.Fatal("non-useful upgrade changed historical album state")
+			}
+			if tc.status == 200 && (resultID == nil || *resultID != *job.ResultAttemptID) {
+				t.Fatal("reaction continuity selected old result for reply")
+			}
+			if tc.status != 200 && resultID != nil {
+				t.Fatal("provider failure selected old result for output")
+			}
+			h.r.Sender = senderFunc(func(_ context.Context, a notifications.Action, _ telegram.Gate) telegram.OutputOutcome {
+				if a.Kind == notifications.Reaction {
+					t.Error("non-useful upgrade reacknowledged historical album")
+				}
+				return telegram.OutputOutcome{Status: telegram.OutputSent}
+			})
+			for i := 0; i < 3; i++ {
+				must(t, h.r.Deliver(ctx))
+				h.advance(3 * time.Second)
+			}
+		})
 	}
 }

@@ -105,6 +105,46 @@ func seedLegacyPDF(h *harness, s contracts.Source, state storage.DeliveryState) 
 	return j, old
 }
 
+// Seed the released album wire identity, without the current snapshot/planner.
+// Both original members were captured; the photo was useful and PDF unsupported.
+func seedLegacyAlbumStored(h *harness, photo, pdf contracts.Source, photoAttempt, pdfAttempt int64) {
+	h.t.Helper()
+	ctx := context.Background()
+	state := identity([]string{
+		sourceID(photo.ID) + ":stored:" + sourceID(photoAttempt) + ":useful:done",
+		sourceID(pdf.ID) + ":stored:" + sourceID(pdfAttempt) + ":unsupported:done",
+	})
+	var after []int64
+	seed := func(p intentPayload, source contracts.Source) storage.Notification {
+		body, err := json.Marshal(p)
+		must(h.t, err)
+		n, err := h.r.Store.EnsureNotification(ctx, storage.NotificationIntent{StableKey: fmt.Sprintf("output-v1:%x", sha256.Sum256(body)), SourceID: source.ID, ChatID: source.Key.ChatID, MessageID: source.Key.MessageID, Kind: storage.ReactionNotification, Payload: body})
+		must(h.t, err)
+		return setTextState(h, n, storage.DeliverySent)
+	}
+	for _, s := range []contracts.Source{photo, pdf} {
+		a := notifications.NewAction(notifications.Action{Kind: notifications.Reaction, ChatID: s.Key.ChatID, ChatType: "group", MessageID: s.Key.MessageID, SourceID: sourceID(s.ID)})
+		n := seed(intentPayload{Action: a, AlbumState: state}, s)
+		after = append(after, n.ID)
+	}
+	var statuses []string
+	for i, s := range []contracts.Source{photo, pdf} {
+		rid := photoAttempt
+		if i == 1 {
+			rid = pdfAttempt
+		}
+		statuses = append(statuses, identity(struct {
+			ID              string
+			Message         int64
+			Capture         notifications.CaptureState
+			Result          string
+			Useful, Deleted bool
+		}{sourceID(s.ID), s.Key.MessageID, notifications.Captured, sourceID(rid), i == 0, false}))
+	}
+	a := notifications.NewAction(notifications.Action{Kind: notifications.Reaction, ChatID: photo.Key.ChatID, ChatType: "group", MessageID: photo.Key.MessageID, SourceID: "album:" + *photo.MediaGroupID, ResultID: identity(statuses), Emoji: "✍"})
+	seed(intentPayload{Action: a, AlbumState: state, After: after}, photo)
+}
+
 func TestPDFUpgradeHistoryAndOneSemanticOutcome(t *testing.T) {
 	states := []storage.DeliveryState{storage.DeliveryPending, storage.DeliveryAttempted, storage.DeliverySent, storage.DeliveryAmbiguous, storage.DeliveryFailed}
 	for _, album := range []string{"", "mixed"} {
@@ -137,6 +177,8 @@ func TestPDFUpgradeHistoryAndOneSemanticOutcome(t *testing.T) {
 						must(t, err)
 						photoRecord, err = h.r.Store.JobReceiptResult(ctx, h.job(photo, storage.ExtractionJob).ID)
 						must(t, err)
+						seedLegacyAlbumStored(h, photo, s, photoRecord.Attempt.ID, legacyRecord.Attempt.ID)
+						// The already announced photo reply also stays immutable.
 						must(t, h.r.Deliver(ctx))
 					}
 					calls, archives := h.providerCalls.Load(), h.archiveCalls.Load()
@@ -162,9 +204,16 @@ func TestPDFUpgradeHistoryAndOneSemanticOutcome(t *testing.T) {
 						if a.Kind == notifications.Reply && a.SourceID == sourceID(s.ID) {
 							t.Error("pending native PDF sent old deferred text")
 						}
+						if a.Kind == notifications.Reaction {
+							t.Error("pending upgrade changed historical acknowledgment")
+						}
 						return telegram.OutputOutcome{Status: telegram.OutputSent}
 					})
 					must(t, h.r.Deliver(ctx))
+					for i := 0; i < 3; i++ {
+						h.advance(3 * time.Second)
+						must(t, h.r.Deliver(ctx))
+					}
 					must(t, h.r.WorkOne(ctx, storage.ExtractionJob))
 					job := pdfJob(h, s)
 					if job.State != storage.JobDone || job.Attempts != 1 {
@@ -201,7 +250,7 @@ func TestPDFUpgradeHistoryAndOneSemanticOutcome(t *testing.T) {
 					}
 					h.restart()
 					h.advance(time.Hour)
-					sent := 0
+					sent, successReactions := 0, 0
 					h.r.Sender = senderFunc(func(_ context.Context, a notifications.Action, _ telegram.Gate) telegram.OutputOutcome {
 						if album != "" && a.SourceID == sourceID(photo.ID) && a.Kind == notifications.Reply {
 							t.Error("photo reply duplicated")
@@ -217,8 +266,11 @@ func TestPDFUpgradeHistoryAndOneSemanticOutcome(t *testing.T) {
 								t.Error("send preceded durable attempt")
 							}
 						}
-						if album == "" && a.Kind == notifications.Reaction && a.Emoji == "✍" {
+						if a.Kind == notifications.Reaction && a.Emoji == "✍" {
 							t.Error("stored acknowledgment duplicated")
+						}
+						if a.Emoji == notifications.ExtractedEmoji {
+							successReactions++
 						}
 						return telegram.OutputOutcome{Status: telegram.OutputSent}
 					})
@@ -227,6 +279,8 @@ func TestPDFUpgradeHistoryAndOneSemanticOutcome(t *testing.T) {
 						must(t, h.r.WorkOne(ctx, storage.ExtractionJob))
 						must(t, h.r.WorkOne(ctx, storage.ArchiveJob))
 						must(t, h.r.Deliver(ctx))
+						h.advance(3 * time.Second)
+						must(t, h.r.Deliver(ctx))
 						h.restart()
 						h.advance(25 * time.Hour)
 					}
@@ -234,7 +288,7 @@ func TestPDFUpgradeHistoryAndOneSemanticOutcome(t *testing.T) {
 					if newState == storage.DeliveryPending {
 						want = 1
 					}
-					if sent != want || h.providerCalls.Load() != calls+1 || h.archiveCalls.Load() != archives {
+					if sent != want || successReactions != 1 || h.providerCalls.Load() != calls+1 || h.archiveCalls.Load() != archives {
 						t.Fatal("duplicate inference/archive/outcome")
 					}
 					afterOld, err := h.r.Store.Notification(ctx, old.ID)

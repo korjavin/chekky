@@ -294,6 +294,11 @@ recognition is pending or done. New attempted/ambiguous/failed text never gains 
 second chain or blind resend. This uses the existing unique notification key,
 lookup/ensure APIs and pre-network MarkAttempted journal; no migration or state
 reset is needed. Photo historical-reply suppression remains unchanged.
+For an upgraded PDF with no useful native result, album reaction state retains
+the exact legacy unsupported job's acknowledgment identity. This prevents a new
+clear/stored-reaction cycle during long pending/provider-error phases or an empty
+outcome. This reaction-only identity never selects recognition fields or a reply;
+native useful evidence triggers the normal aggregate recomputation.
 
 ck-00h.22 is code/offline integration only. Production PDF-MVP completion remains
 outstanding in ck-00h.24, which owns exact-image rollout and saved-real-PDF/R2/
