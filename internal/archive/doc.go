@@ -4,6 +4,8 @@
 //   - https://developers.cloudflare.com/r2/api/s3/api/#implemented-object-level-operations
 //     documents atomic PutObject conditional evaluation against committed state,
 //     If-None-Match support, and concurrent create-only writes yielding 412.
+//     It also lists Content-MD5 for PutObject: the preflight MD5 guards upload
+//     bytes against changes between reads; only GET+SHA256 verifies the archive.
 //   - https://docs.aws.amazon.com/AmazonS3/latest/API/API_PutObject.html
 //     specifies If-None-Match: *, 412 for existing objects and 409 for a
 //     conflicting write. Every attempt here sends the condition; no HEAD or
@@ -19,6 +21,8 @@
 //   - https://docs.aws.amazon.com/sdk-for-go/v2/developer-guide/configure-endpoints.html
 //     documents BaseEndpoint and S3 virtual hosting. We force path style, pin
 //     the final HTTPS account endpoint, disable proxies and refuse redirects.
+//   - https://developers.cloudflare.com/r2/reference/data-location/
+//     specifies the optional eu/fedramp/us jurisdiction label on S3 endpoints.
 //
 // S3 v1.88.4 is pinned to retain this repository's Go 1.22 build contract:
 // https://github.com/aws/aws-sdk-go-v2/blob/service/s3/v1.88.4/service/s3/go.mod

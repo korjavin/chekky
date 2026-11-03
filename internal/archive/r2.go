@@ -4,8 +4,10 @@ package archive
 
 import (
 	"context"
+	"crypto/md5" // R2's upload integrity guard, not a security hash or signature.
 	"crypto/sha256"
 	"crypto/tls"
+	"encoding/base64"
 	"encoding/hex"
 	"errors"
 	"io"
@@ -17,6 +19,7 @@ import (
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
+	"github.com/aws/smithy-go"
 	smithyhttp "github.com/aws/smithy-go/transport/http"
 	"github.com/korjavin/chekky/internal/contracts"
 )
@@ -24,7 +27,9 @@ import (
 const MaxOriginalSize int64 = 20_000_000 // Telegram's original download bound.
 
 // Config is supplied in memory. Endpoint must be the account's standard HTTPS
-// R2 S3 endpoint, without bucket, path, query, credentials, or port. The caller
+// R2 S3 endpoint (including eu/fedramp/us jurisdictions), without bucket, path,
+// query, credentials, or port. Prefix is a static namespace, never receipt PII.
+// The caller
 // must provision a private bucket and bucket-scoped read/write credentials;
 // this adapter neither changes nor certifies bucket access policy.
 type Config struct {
@@ -92,7 +97,7 @@ type R2 struct {
 	timeout time.Duration
 }
 
-var endpointHost = regexp.MustCompile(`^[a-f0-9]{32}\.r2\.cloudflarestorage\.com$`)
+var endpointHost = regexp.MustCompile(`^[a-f0-9]{32}\.(?:(?:eu|fedramp|us)\.)?r2\.cloudflarestorage\.com$`)
 var bucketName = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$`)
 var prefixName = regexp.MustCompile(`^[a-zA-Z0-9_-]+(/[a-zA-Z0-9_-]+)*$`)
 
@@ -183,16 +188,18 @@ func (r *R2) Archive(ctx context.Context, source contracts.Source, original io.R
 	if r.prefix != "" {
 		receipt.Key = r.prefix + "/" + receipt.Key
 	}
-	ctx, cancel := context.WithTimeout(ctx, 2*r.timeout)
+	parent := ctx
+	ctx, cancel := context.WithTimeout(parent, 2*r.timeout)
 	defer cancel()
 	input := contextReaderAt{ctx, original}
 	h := sha256.New()
-	n, err := io.Copy(h, io.NewSectionReader(input, 0, receipt.Size+1))
+	md5Hash := md5.New()
+	n, err := io.Copy(io.MultiWriter(h, md5Hash), io.NewSectionReader(input, 0, receipt.Size+1))
 	if err != nil {
-		return receipt, localError(ctx, "source")
+		return receipt, localError(parent, ctx, "source")
 	}
 	if err := ctx.Err(); err != nil {
-		return receipt, localError(ctx, "source")
+		return receipt, localError(parent, ctx, "source")
 	}
 	if n != receipt.Size || hex.EncodeToString(h.Sum(nil)) != receipt.SHA256 {
 		return receipt, &Error{Kind: InvalidSource, Stage: "source"}
@@ -203,12 +210,15 @@ func (r *R2) Archive(ctx context.Context, source contracts.Source, original io.R
 		Body:          io.NewSectionReader(contextReaderAt{putCtx, original}, 0, receipt.Size),
 		ContentLength: aws.Int64(receipt.Size), ContentType: aws.String("application/octet-stream"),
 		IfNoneMatch: aws.String("*"),
+		// R2 rejects a changed body before committing it under this hash key.
+		// This guard never replaces the complete GET+SHA256 certification.
+		ContentMD5: aws.String(base64.StdEncoding.EncodeToString(md5Hash.Sum(nil))),
 	})
 	putCancel()
 	receipt.PutOutcome = Created
 	if putErr != nil {
 		receipt.PutOutcome = Unknown
-		failure := remoteError(putErr, "put")
+		failure := remoteError(parent, putErr, "put")
 		if failure.HTTPStatus == http.StatusPreconditionFailed {
 			receipt.PutOutcome = Existing
 		}
@@ -222,7 +232,7 @@ func (r *R2) Archive(ctx context.Context, source contracts.Source, original io.R
 	defer getCancel()
 	result, err := r.client.GetObject(getCtx, &s3.GetObjectInput{Bucket: aws.String(r.bucket), Key: aws.String(receipt.Key)})
 	if err != nil {
-		return receipt, remoteError(err, "verify")
+		return receipt, remoteError(parent, err, "verify")
 	}
 	// Stream all bytes (up to the declared source bound + 1) irrespective of
 	// ETag, Content-Length, or metadata. Never certify a partial/interrupted GET.
@@ -230,7 +240,7 @@ func (r *R2) Archive(ctx context.Context, source contracts.Source, original io.R
 	n, err = io.Copy(h, io.LimitReader(result.Body, receipt.Size+1))
 	closeErr := result.Body.Close()
 	if getCtx.Err() != nil {
-		return receipt, localError(getCtx, "verify")
+		return receipt, localError(parent, getCtx, "verify")
 	}
 	if err != nil || closeErr != nil {
 		return receipt, &Error{Kind: Retryable, Stage: "verify"}
@@ -259,14 +269,17 @@ func (r contextReaderAt) ReadAt(p []byte, off int64) (int, error) {
 	return r.r.ReadAt(p, off)
 }
 
-func localError(ctx context.Context, stage string) *Error {
-	if ctx.Err() != nil {
-		return &Error{Kind: Canceled, Stage: stage, contextErr: ctx.Err()}
+func localError(parent, operation context.Context, stage string) *Error {
+	if parent.Err() != nil {
+		return &Error{Kind: Canceled, Stage: stage, contextErr: parent.Err()}
+	}
+	if operation.Err() != nil {
+		return &Error{Kind: Retryable, Stage: stage, contextErr: operation.Err()}
 	}
 	return &Error{Kind: InvalidSource, Stage: stage}
 }
 
-func remoteError(err error, stage string) *Error {
+func remoteError(parent context.Context, err error, stage string) *Error {
 	failure := &Error{Kind: Retryable, Stage: stage}
 	var response *smithyhttp.ResponseError
 	if errors.As(err, &response) {
@@ -283,13 +296,20 @@ func remoteError(err error, stage string) *Error {
 			failure.Kind = Configuration
 		}
 	}
-	if errors.Is(err, context.Canceled) {
-		failure.Kind, failure.contextErr = Canceled, context.Canceled
+	var apiError smithy.APIError
+	if stage == "put" && failure.HTTPStatus == 400 && errors.As(err, &apiError) && apiError.ErrorCode() == "BadDigest" {
+		failure.Kind = InvalidSource
 	}
-	// A per-operation deadline is retryable and PUT may have committed. A
-	// canceled parent is detected by the following GET/context instead.
+	// Internal deadlines always remain retryable, whether headers or body
+	// stalled. Only the caller's canceled/deadline context means Canceled.
 	if errors.Is(err, context.DeadlineExceeded) {
 		failure.contextErr = context.DeadlineExceeded
+	}
+	if errors.Is(err, context.Canceled) {
+		failure.contextErr = context.Canceled
+	}
+	if parent.Err() != nil {
+		failure.Kind, failure.contextErr = Canceled, parent.Err()
 	}
 	var safe *Error
 	if errors.As(err, &safe) {
