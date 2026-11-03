@@ -16,6 +16,10 @@ const MaxCorrectionAttempts = 3
 type CorrectionClaim struct {
 	EventID int64
 	Token   string
+	// True only when durable capture/latest extraction is terminal without a
+	// useful baseline. Finish with clarification/failed; do not call an interpreter
+	// with a fabricated blank snapshot. Pending recognition is never claimed.
+	BaselineUnavailable bool
 }
 
 // CorrectionOutcome is a private durable decision/output intent. Exactly one
@@ -68,7 +72,9 @@ func (s *Store) CorrectionOutcome(ctx context.Context, eventID int64) (Correctio
 }
 
 // ClaimNextCorrection serializes each source in durable intake order. Pending
-// recognition does not spend an interpreter attempt. Expired claims can be
+// recognition does not spend an interpreter attempt. Terminal capture/extraction
+// without a useful result is claimable for clarification/operator failure, with
+// BaselineUnavailable=true. Expired claims can be
 // reclaimed up to three attempts; exhausted interrupted work becomes silent
 // failed, never a user mistake. Lease bounds are (0,10min]. No provider is called.
 func (s *Store) ClaimNextCorrection(ctx context.Context, now, leaseUntil time.Time) (*CorrectionClaim, error) {
@@ -89,7 +95,13 @@ func (s *Store) ClaimNextCorrection(ctx context.Context, now, leaseUntil time.Ti
 		return nil, safeLedger(ctx, e)
 	}
 	var id int64
-	e = tx.QueryRowContext(ctx, `SELECT e.id FROM correction_events e WHERE e.source_id IS NOT NULL AND e.attempts<? AND e.next_at<=? AND (e.state='pending' OR (e.state='running' AND e.lease_until<=?)) AND EXISTS(SELECT 1 FROM active_receipt_results a WHERE a.source_id=e.source_id) AND NOT EXISTS(SELECT 1 FROM correction_events earlier WHERE earlier.source_id=e.source_id AND earlier.id<e.id AND earlier.state!='done') ORDER BY e.id LIMIT 1`, MaxCorrectionAttempts, now.UnixMicro(), now.UnixMicro()).Scan(&id)
+	var unavailable bool
+	e = tx.QueryRowContext(ctx, `SELECT e.id,NOT EXISTS(SELECT 1 FROM active_receipt_results a WHERE a.source_id=e.source_id) FROM correction_events e WHERE e.source_id IS NOT NULL AND e.attempts<? AND e.next_at<=? AND (e.state='pending' OR (e.state='running' AND e.lease_until<=?)) AND (
+	 EXISTS(SELECT 1 FROM active_receipt_results a WHERE a.source_id=e.source_id)
+	 OR EXISTS(SELECT 1 FROM sources s JOIN telegram_inbox i ON i.source_id=s.id WHERE s.id=e.source_id AND s.status!='stored' AND (i.outcome='oversize' OR (i.outcome='fetch_failed' AND i.fetch_attempts>=?)))
+	 OR EXISTS(SELECT 1 FROM work_jobs j WHERE j.source_id=e.source_id AND j.kind='extraction' AND j.state IN ('done','parked') AND NOT EXISTS(SELECT 1 FROM work_jobs newer WHERE newer.source_id=j.source_id AND newer.kind='extraction' AND newer.id>j.id))
+	 OR (NOT EXISTS(SELECT 1 FROM work_jobs j WHERE j.source_id=e.source_id AND j.kind='extraction') AND EXISTS(SELECT 1 FROM receipt_results r WHERE r.source_id=e.source_id AND r.status IN ('empty','unsupported') AND r.attempt_id=(SELECT max(a.id) FROM receipt_attempts a WHERE a.source_id=e.source_id)))
+	) AND NOT EXISTS(SELECT 1 FROM correction_events earlier WHERE earlier.source_id=e.source_id AND earlier.id<e.id AND earlier.state!='done') ORDER BY e.id LIMIT 1`, MaxCorrectionAttempts, now.UnixMicro(), now.UnixMicro(), MaxFetchAttempts).Scan(&id, &unavailable)
 	if e == sql.ErrNoRows {
 		if e = tx.Commit(); e != nil {
 			return nil, safeLedger(ctx, e)
@@ -110,7 +122,7 @@ func (s *Store) ClaimNextCorrection(ctx context.Context, now, leaseUntil time.Ti
 	if e = tx.Commit(); e != nil {
 		return nil, safeLedger(ctx, e)
 	}
-	return &CorrectionClaim{EventID: id, Token: token}, nil
+	return &CorrectionClaim{EventID: id, Token: token, BaselineUnavailable: unavailable}, nil
 }
 
 func liveCorrectionClaim(ctx context.Context, tx *sql.Tx, c CorrectionClaim, now time.Time) (CorrectionEvent, error) {

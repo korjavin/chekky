@@ -159,7 +159,14 @@ returns `corrections.ErrConflict`, including when item ordinals changed. The
 worker must reread/reinterpret within its retry budget; it must not swap in a
 fresh token for a patch interpreted against old values. Missing/pending useful
 baseline returns `corrections.ErrUnavailable`; claim waits without spending an
-interpreter attempt. Existing `ReceiptResult`/`ActiveReceiptResult` remain the
+interpreter attempt. When capture or the latest extraction work is durably
+terminal without a useful result, a claim instead exposes
+`CorrectionClaim.BaselineUnavailable=true`: finish it with clarification or
+operator-only `failed`, without calling the interpreter on a blank snapshot.
+Earlier terminal extraction cannot bypass newer pending/running/retry work.
+With no extraction work ledger, only a latest completed empty/unsupported machine
+attempt is terminal; a newer reserved attempt continues to wait.
+Existing `ReceiptResult`/`ActiveReceiptResult` remain the
 immutable machine-evidence reads.
 
 Each accepted patch commits one append-only revision and one confirmation

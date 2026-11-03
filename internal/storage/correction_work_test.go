@@ -230,3 +230,116 @@ func TestCorrectionSilentAndClarificationMappedReply(t *testing.T) {
 		t.Fatal("clarification reference didn't select original source")
 	}
 }
+
+func TestCorrectionTerminalUnavailableBaselineCanFinishWithoutBlankReceipt(t *testing.T) {
+	for _, mode := range []string{"pending_capture", "oversize", "fetch_failed", "pending_extraction", "empty", "unsupported", "parked", "newer_pending", "standalone_empty", "standalone_pending"} {
+		t.Run(mode, func(t *testing.T) {
+			ctx, dir := context.Background(), t.TempDir()
+			s := openTest(t, dir)
+			source := sourceFixture()
+			id := acceptCorrectionSource(t, s, source, 42, false)
+			event := acceptCorrection(t, s, correctionMessage(source, 42, 20, time.Second))
+			switch mode {
+			case "oversize":
+				if e := s.FinishTelegramCapture(ctx, id, "oversize"); e != nil {
+					t.Fatal(e)
+				}
+			case "fetch_failed":
+				for i := 0; i < MaxFetchAttempts; i++ {
+					if e := s.BeginTelegramFetch(ctx, id); e != nil {
+						t.Fatal(e)
+					}
+				}
+			case "pending_capture":
+			case "standalone_empty", "standalone_pending":
+				_, in := storedReceiptFixture(t, s, dir)
+				a, e := s.BeginReceiptAttempt(ctx, id, "standalone-empty")
+				if e != nil {
+					t.Fatal(e)
+				}
+				if _, e = s.FinishReceiptAttempt(ctx, a.ID, receiptResultFixture(t, in, receiptNulls, "", true, 200, "end_turn")); e != nil {
+					t.Fatal(e)
+				}
+				if mode == "standalone_pending" {
+					if _, e = s.BeginReceiptAttempt(ctx, id, "standalone-pending"); e != nil {
+						t.Fatal(e)
+					}
+				}
+			default:
+				_, in := storedReceiptFixture(t, s, dir)
+				if e := s.EnsureSourceWork(ctx, id, "v1"); e != nil {
+					t.Fatal(e)
+				}
+				if mode != "pending_extraction" {
+					job := workClaim(t, s, ExtractionJob, workNow)
+					if mode == "parked" {
+						if e := s.ParkJob(ctx, job, ReasonAuth, workNow); e != nil {
+							t.Fatal(e)
+						}
+					} else {
+						key, e := ReceiptAttemptKey(job)
+						if e != nil {
+							t.Fatal(e)
+						}
+						a, e := s.BeginReceiptAttempt(ctx, id, key)
+						if e != nil {
+							t.Fatal(e)
+						}
+						if mode == "unsupported" {
+							in.Images[0].MediaType = "image/gif"
+						}
+						result := receiptResultFixture(t, in, receiptNulls, "", true, 200, "end_turn")
+						if mode == "unsupported" && result.Status != "unsupported" {
+							t.Fatal("unsupported fixture")
+						}
+						if _, e = s.FinishReceiptAttempt(ctx, a.ID, result); e != nil {
+							t.Fatal(e)
+						}
+						if e = s.CompleteExtraction(ctx, job, a.ID, workNow); e != nil {
+							t.Fatal(e)
+						}
+					}
+					if mode == "newer_pending" {
+						if e := s.EnsureSourceWork(ctx, id, "v2"); e != nil {
+							t.Fatal(e)
+						}
+					}
+				}
+			}
+			s.Close()
+			s = openTest(t, dir)
+			if _, e := s.EffectiveReceipt(ctx, id); e != corrections.ErrUnavailable {
+				t.Fatal("unavailable fabricated receipt", e)
+			}
+			claim, e := s.ClaimNextCorrection(ctx, workNow, workNow.Add(time.Minute))
+			if e != nil {
+				t.Fatal(e)
+			}
+			if mode == "pending_capture" || mode == "pending_extraction" || mode == "newer_pending" || mode == "standalone_pending" {
+				if claim != nil {
+					t.Fatal("pending baseline consumed attempt")
+				}
+				return
+			}
+			if claim == nil || !claim.BaselineUnavailable || claim.EventID != event.ID {
+				t.Fatal("terminal baseline cannot finish")
+			}
+			question := "Synthetic receipt unavailable?"
+			out, e := s.FinishCorrection(ctx, *claim, "clarification", &question, correctionEvidence, workNow)
+			if e != nil || out.Kind != "clarification" {
+				t.Fatal("terminal clarification", e)
+			}
+			if duplicate, e := s.FinishCorrection(ctx, *claim, "clarification", &question, correctionEvidence, workNow); e != nil || duplicate.Key() != out.Key() {
+				t.Fatal("duplicate terminal completion", e)
+			}
+			if again, e := s.ClaimNextCorrection(ctx, workNow, workNow.Add(time.Minute)); e != nil || again != nil {
+				t.Fatal("terminal event stranded/rescanned", e)
+			}
+			var revisions int
+			_ = s.db.QueryRow(`SELECT count(*) FROM correction_revisions`).Scan(&revisions)
+			if revisions != 0 {
+				t.Fatal("terminal baseline fabricated overlay")
+			}
+		})
+	}
+}
