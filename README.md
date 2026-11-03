@@ -28,8 +28,9 @@ That's it. No commands, no forms, no app to install.
   delivered it, together with who sent it and when. Readings can be redone
   later with better models; the originals are the source of truth.
 - **Private by design.** The bot only listens to groups it was set up for and
-  ignores everything else. Receipts are stored on the owner's own server, with
-  a private off-site backup. Nothing is public.
+  ignores everything else. Receipts are stored on the owner's own server, and
+  the original photos also get a private off-site copy. The readings and
+  sender details are not backed up off-site yet. Nothing is public.
 - **Readings are approximate.** An AI model reads the merchant, date, total,
   currency and line items. It is good, not perfect: numbers are checked and
   improved over time on real receipts.
