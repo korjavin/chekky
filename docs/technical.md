@@ -194,7 +194,20 @@ Ingestion owns no extraction queue, album sealing/generation graph or result
 activation. Runtime creates no second work schema or migration.
 
 Header-only, items-only and useful partial results can produce a reply; nullable
-headers and exact amounts never get invented currency, zero or quantity defaults.
+headers remain nullable evidence and amounts/quantities are never invented.
+For useful accepted results, `currency.Resolve` derives the application currency:
+an accepted uppercase three-letter code wins (including non-EUR); absent or
+invalid currency defaults to EUR with `defaulted` provenance. `ReceiptSummary`
+exposes `effective_currency` (code and extracted/defaulted provenance) on write
+and historical reads, without changing `Headers.Currency`, stored currency,
+raw evidence/hashes, prompt/result versions or migrations. Non-useful summaries
+have no effective currency. Future month/replay consumers must reuse this policy;
+the fallback is not extraction accuracy, usefulness evidence or FX conversion.
+The model still reports visible currency or NULL. Russian exact-total replies
+show `EUR (по умолчанию)` for fallback; items/merchant-only replies invent no
+amount. Previously attempted unknown-currency replies retain their immutable
+ledger suppression even though the new text has a different content identity.
+No historical correction, provider rerun or automatic text resend is performed.
 Named-row counts describe accepted rows read, not exhaustive item counts. A valid
 completed empty result asks to resend. Provider/auth/quota/refusal/truncation
 failures stay operator-only and never blame the photo. Saved PDF and unsupported

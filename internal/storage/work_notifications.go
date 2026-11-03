@@ -196,6 +196,19 @@ func (s *Store) Notification(ctx context.Context, id int64) (Notification, error
 	return n, lookupError(ctx, e, ErrWorkNotFound)
 }
 
+// NotificationByKey reads an immutable intent without creating or reopening it.
+// A missing key returns nil, nil; formatter upgrades can retain text suppression.
+func (s *Store) NotificationByKey(ctx context.Context, key string) (*Notification, error) {
+	n, e := scanNotification(s.db.QueryRowContext(ctx, `SELECT `+notificationColumns+` FROM work_notifications WHERE stable_key=?`, key))
+	if e == sql.ErrNoRows {
+		return nil, nil
+	}
+	if e != nil {
+		return nil, safeLedger(ctx, e)
+	}
+	return &n, nil
+}
+
 const notificationEligible = `(state='pending' OR (kind='reaction' AND state IN ('attempted','failed','ambiguous'))) AND next_at<=?`
 const notificationFailureEligible = `(capture_failure='' OR EXISTS(SELECT 1 FROM sources s JOIN telegram_inbox i ON i.source_id=s.id WHERE s.id=work_notifications.source_id AND s.status IN ('pending','save_failed') AND i.outcome=work_notifications.capture_failure AND (i.outcome='oversize' OR (i.outcome='fetch_failed' AND i.fetch_attempts>=?))))`
 

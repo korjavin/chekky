@@ -54,9 +54,10 @@ func TestReceiptPolicies(t *testing.T) {
 			r.State = ResultPartial
 			r.Rows = []RowInput{named("groceries"), named("groceries"), {Accepted: false, Name: ptr("rejected"), Category: "car"}, {Accepted: true, Name: nil, Category: "car"}, {Accepted: true, Name: ptr("\u202e\x00\t"), Category: "car"}}
 		}, contains: []string{"позиций: 2", "похоже: продукты", "часть данных"}, excludes: []string{"EUR", "сумма", "rejected", "synthetic row", "все", "полностью"}, emoji: ExtractedEmoji},
-		{name: "header amount no currency", changeResult: func(r *ResultInput) { r.Total = ptr("12.3000") }, contains: []string{"сумма 12,3000", "валюта неизвестна"}, excludes: []string{"EUR", "позиций:", "похоже:"}, emoji: ExtractedEmoji},
-		{name: "explicit zero retained", changeResult: func(r *ResultInput) { r.Total = ptr("0.00"); r.Currency = ptr("USD") }, contains: []string{"сумма 0,00 USD"}, emoji: ExtractedEmoji},
-		{name: "exact negative retained", changeResult: func(r *ResultInput) { r.Total = ptr("-123456789012.000001"); r.Currency = ptr("EUR") }, contains: []string{"-123456789012,000001 EUR"}, emoji: ExtractedEmoji},
+		{name: "header amount no currency", changeResult: func(r *ResultInput) { r.Total = ptr("12.3000") }, contains: []string{"сумма 12,3000 EUR (по умолчанию)"}, excludes: []string{"валюта неизвестна", "позиций:", "похоже:"}, emoji: ExtractedEmoji},
+		{name: "header amount invalid currency", changeResult: func(r *ResultInput) { r.Total = ptr("12.30"); r.Currency = ptr("€") }, contains: []string{"сумма 12,30 EUR (по умолчанию)"}, excludes: []string{"€"}, emoji: ExtractedEmoji},
+		{name: "explicit zero retained", changeResult: func(r *ResultInput) { r.Total = ptr("0.00"); r.Currency = ptr("USD") }, contains: []string{"сумма 0,00 USD"}, excludes: []string{"по умолчанию"}, emoji: ExtractedEmoji},
+		{name: "exact negative retained", changeResult: func(r *ResultInput) { r.Total = ptr("-123456789012.000001"); r.Currency = ptr("EUR") }, contains: []string{"-123456789012,000001 EUR"}, excludes: []string{"по умолчанию"}, emoji: ExtractedEmoji},
 		{name: "currency only", changeResult: func(r *ResultInput) { r.Currency = ptr("GBP") }, contains: []string{"валюта GBP"}, excludes: []string{"сумма", "0", "EUR"}, emoji: ExtractedEmoji},
 		{name: "date only", changeResult: func(r *ResultInput) { r.Date = ptr("2026-11-03") }, contains: []string{"дата 2026-11-03"}, excludes: []string{"сумма", "EUR"}, emoji: ExtractedEmoji},
 		{name: "merchant only", changeResult: func(r *ResultInput) { r.Merchant = ptr("Synthetic shop") }, contains: []string{"магазин: Synthetic shop"}, emoji: ExtractedEmoji},

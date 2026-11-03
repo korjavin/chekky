@@ -306,12 +306,19 @@ The .7 call order is:
    `ActiveReceiptResult(ctx, sourceID)` reads last useful; `ReceiptResult(ctx, id)`
    reads any finished attempt; missing records return `sql.ErrNoRows`.
 
-`ReceiptSummary` contains exact nullable headers, accepted named-row count,
-quarantine counts, usefulness/status/failure, independent completeness/coverage/
-validity, and a tentative category. The latter is the most frequent known item
+`ReceiptSummary` contains exact nullable extracted headers, `effective_currency`,
+accepted named-row count, quarantine counts, usefulness/status/failure,
+independent completeness/coverage/validity, and a tentative category. The latter
+is the most frequent known item
 category, excluding `other`; ties and no known category give null. Counts mean
-rows read, never total rows on the receipt. Missing currency stays unknown even
-when an amount exists. Provider diagnostics must never become bad-photo replies.
+rows read, never total rows on the receipt. `Headers.Currency` stays nullable
+extraction evidence, including when an amount exists. After existing usefulness
+classification, useful summaries expose `effective_currency` from the shared
+`currency.Resolve` policy: a valid extracted code with `extracted` provenance,
+otherwise EUR with `defaulted` provenance. Non-useful summaries have no effective
+currency. This derived projection does not change extracted fields or raw
+evidence; consumers must reuse it as described in [the technical docs](technical.md).
+Provider diagnostics must never become bad-photo replies.
 `partial` without useful data is not a valid empty-photo reply condition.
 
 ### Durable storage, migration 003

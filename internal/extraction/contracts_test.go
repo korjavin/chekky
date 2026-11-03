@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/korjavin/chekky/internal/contracts"
+	"github.com/korjavin/chekky/internal/currency"
 	"github.com/korjavin/chekky/internal/extraction/haiku"
 )
 
@@ -33,6 +34,49 @@ func TestOriginalReceiptInput(t *testing.T) {
 	s.Status = "pending"
 	if _, e = OriginalReceiptInput(s, data); e == nil || e.Error() != "stored_original_required" {
 		t.Fatalf("pending original must require stored status: %v", e)
+	}
+}
+
+func TestSummaryEffectiveCurrencyPreservesEvidenceAndUsefulness(t *testing.T) {
+	for _, code := range []string{"", "EUR", "USD", "GBP", "eur", "€", " EUR", "EURO"} {
+		t.Run(code, func(t *testing.T) {
+			total := "12.3000"
+			r := haiku.ReceiptResult{Result: haiku.Result{Status: "useful"}, StructuralValid: true,
+				Headers: haiku.ReceiptHeaders{Total: &total}}
+			if code != "" {
+				r.Headers.Currency = &code
+			}
+			s := SummarizeReceipt(r)
+			want := currency.Effective{Code: "EUR", Provenance: currency.Defaulted}
+			if code == "EUR" || code == "USD" || code == "GBP" {
+				want = currency.Effective{Code: code, Provenance: currency.Extracted}
+			}
+			if !s.Useful || s.EffectiveCurrency == nil || *s.EffectiveCurrency != want || s.Headers.Currency != r.Headers.Currency || *s.Headers.Total != total {
+				t.Fatalf("wrong derived currency or altered evidence: %+v", s)
+			}
+		})
+	}
+	for _, r := range []haiku.ReceiptResult{
+		{Result: haiku.Result{Status: "empty"}, StructuralValid: true},
+		{Result: haiku.Result{Status: "partial"}, StructuralValid: true},
+		{Result: haiku.Result{Status: "unsupported"}},
+		{Result: haiku.Result{Status: "error", Failure: &haiku.Failure{Code: "provider"}}},
+	} {
+		s := SummarizeReceipt(r)
+		if s.Useful || s.EffectiveCurrency != nil || s.Headers.Total != nil || s.Headers.Date != nil || s.AcceptedItems != 0 {
+			t.Fatal("default fabricated useful data")
+		}
+	}
+	name := "Apples"
+	for _, headers := range []haiku.ReceiptHeaders{{}, {Merchant: &name}} {
+		r := haiku.ReceiptResult{Result: haiku.Result{Status: "useful"}, StructuralValid: true, Headers: headers}
+		if headers.Merchant == nil {
+			r.Rows = []haiku.Row{{Name: &name}}
+		}
+		s := SummarizeReceipt(r)
+		if !s.Useful || s.EffectiveCurrency == nil || s.EffectiveCurrency.Provenance != currency.Defaulted || s.Headers.Total != nil || s.Headers.Currency != nil || s.Headers.Date != nil {
+			t.Fatal("partial useful result or nullable evidence changed")
+		}
 	}
 }
 
