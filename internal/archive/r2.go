@@ -167,6 +167,21 @@ type limitedBody struct {
 	io.Closer
 }
 
+// Key returns the deterministic private key before upload so a durable caller
+// can bind its intent. It validates the same stored-source metadata as Archive;
+// it does not verify bytes or assert that remote content exists.
+func (r *R2) Key(source contracts.Source) (string, error) {
+	if source.ID <= 0 || source.Status != "stored" || source.SHA256 == nil || !validHash(*source.SHA256) || source.ByteSize == nil || *source.ByteSize <= 0 || *source.ByteSize > MaxOriginalSize ||
+		source.BlobPath == nil || *source.BlobPath != "originals/blobs/"+*source.SHA256 {
+		return "", &Error{Kind: InvalidSource, Stage: "source"}
+	}
+	key := "sha256/" + (*source.SHA256)[:2] + "/" + *source.SHA256
+	if r.prefix != "" {
+		key = r.prefix + "/" + key
+	}
+	return key, nil
+}
+
 // Archive requires source metadata returned by BlobStore.VerifiedSource (or
 // Capture's verified durable result), including its immutable provenance. The
 // ReaderAt must refer to that exact, immutable original: a local regular file
@@ -177,15 +192,12 @@ type limitedBody struct {
 // of the reader and the original. At most one PUT and one GET occur per call.
 func (r *R2) Archive(ctx context.Context, source contracts.Source, original io.ReaderAt) (Receipt, error) {
 	receipt := Receipt{State: Unverified, PutOutcome: NotAttempted}
-	if source.ID <= 0 || source.Status != "stored" || source.SHA256 == nil || !validHash(*source.SHA256) || source.ByteSize == nil || *source.ByteSize <= 0 || *source.ByteSize > MaxOriginalSize ||
-		source.BlobPath == nil || *source.BlobPath != "originals/blobs/"+*source.SHA256 || original == nil {
+	key, err := r.Key(source)
+	if err != nil || original == nil {
 		return receipt, &Error{Kind: InvalidSource, Stage: "source"}
 	}
 	receipt.SourceID, receipt.SHA256, receipt.Size = source.ID, *source.SHA256, *source.ByteSize
-	receipt.Key = "sha256/" + receipt.SHA256[:2] + "/" + receipt.SHA256
-	if r.prefix != "" {
-		receipt.Key = r.prefix + "/" + receipt.Key
-	}
+	receipt.Key = key
 	parent := ctx
 	ctx, cancel := context.WithTimeout(parent, 2*r.timeout)
 	defer cancel()

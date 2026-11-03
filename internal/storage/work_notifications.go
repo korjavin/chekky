@@ -222,6 +222,46 @@ func (s *Store) DueNotifications(ctx context.Context, now time.Time, limit int) 
 	return ns, safeLedger(ctx, rows.Err())
 }
 
+// DeferNotification postpones a due scheduler candidate without attempting
+// delivery. Only next_at changes; all mutable snapshot fields fence concurrent
+// MarkAttempted, RecordOutcome and deferrals. A deferral grants no send permission
+// and never reopens attempted text. The maximum horizon from now is 24 hours.
+func (s *Store) DeferNotification(ctx context.Context, expected Notification, now, nextAt time.Time) error {
+	nowUS, validNow := notificationMicros(now)
+	nextUS, validNext := notificationMicros(nextAt)
+	oldUS, validOld := notificationMicros(expected.NextAt)
+	if expected.ID <= 0 || expected.Attempts < 0 || !validNow || !validNext || !validOld || nowUS <= 0 || oldUS < 0 ||
+		nextUS <= nowUS || nextUS <= oldUS || nextUS-nowUS > int64(24*time.Hour/time.Microsecond) {
+		return ErrWorkInvalid
+	}
+	var token, attempted any
+	if expected.Token != "" {
+		token = expected.Token
+	}
+	if expected.AttemptedAt != nil {
+		us, valid := notificationMicros(*expected.AttemptedAt)
+		if !valid || us <= 0 {
+			return ErrWorkInvalid
+		}
+		attempted = us
+	}
+	e := changed(s.db.ExecContext(ctx, `UPDATE work_notifications SET next_at=? WHERE id=? AND state=? AND attempts=? AND token IS ? AND attempted_at IS ? AND next_at=? AND reason=? AND `+
+		notificationEligible+` AND (kind='reaction' OR (kind='text' AND attempts=0 AND token IS NULL AND attempted_at IS NULL)) AND `+notificationFailureEligible,
+		nextUS, expected.ID, expected.State, expected.Attempts, token, attempted, oldUS, expected.Reason, nowUS, MaxFetchAttempts))
+	if e == ErrStaleClaim {
+		return ErrNotificationSuppressed
+	}
+	return safeLedger(ctx, e)
+}
+
+// UnixMicro alone can wrap for times outside its int64 range. Round-tripping
+// the normalized instant rejects overflow without duration arithmetic on times.
+func notificationMicros(t time.Time) (int64, bool) {
+	normalized := t.UTC().Truncate(time.Microsecond)
+	us := normalized.UnixMicro()
+	return us, !t.IsZero() && time.UnixMicro(us).Equal(normalized)
+}
+
 // MarkAttempted commits before sending. retryAfter is an exclusive attempt
 // window for idempotent reactions. It NEVER re-enables attempted text.
 func (s *Store) MarkAttempted(ctx context.Context, id int64, now, retryAfter time.Time) (DeliveryAttempt, error) {

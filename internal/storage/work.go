@@ -482,7 +482,14 @@ func (s *Store) ReclaimExpired(ctx context.Context, now time.Time) (int64, error
 	if !validWorkTime(now) {
 		return 0, ErrWorkInvalid
 	}
-	r, e := s.db.ExecContext(ctx, `UPDATE work_jobs SET state='retry',reason='lease_expired',next_at=?,token=NULL,claimed_at=NULL,lease_until=NULL WHERE state='running' AND lease_until<=?`, now.UnixMicro(), now.UnixMicro())
+	// An explicit extraction recovery survives an orphaned start, but a result
+	// for this exact claim consumes the override even if its job transition was
+	// interrupted. Inspect the old token before clearing it in this same UPDATE.
+	r, e := s.db.ExecContext(ctx, `UPDATE work_jobs SET state='retry',reason=CASE WHEN reason='operator_recovery' AND kind='extraction' AND NOT EXISTS (
+		SELECT 1 FROM receipt_attempts a JOIN receipt_results r ON r.attempt_id=a.id
+		WHERE a.source_id=work_jobs.source_id AND a.source_sha256=work_jobs.source_sha256
+		AND a.attempt_key='work:' || work_jobs.id || ':' || work_jobs.token
+	) THEN 'operator_recovery' ELSE 'lease_expired' END,next_at=?,token=NULL,claimed_at=NULL,lease_until=NULL WHERE state='running' AND lease_until<=?`, now.UnixMicro(), now.UnixMicro())
 	if e != nil {
 		return 0, safeLedger(ctx, e)
 	}
