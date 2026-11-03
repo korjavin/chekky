@@ -13,6 +13,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/korjavin/chekky/internal/currency"
+	"github.com/korjavin/chekky/internal/spend"
 )
 
 const (
@@ -235,6 +236,35 @@ func useful(s SourceSnapshot, r ResultSnapshot) bool {
 func validDate(s string) bool { _, err := time.Parse("2006-01-02", s); return err == nil }
 
 func replyText(s SourceSnapshot, r ResultSnapshot) string {
+	return receiptReplyText(s, r, currentSpend)
+}
+
+type replyFormat int
+
+const (
+	currentSpend   replyFormat = iota
+	signedCurrency             // .20: signed totals, with defaulted EUR marker
+	signedUnknown              // pre-.20: signed totals, unknown currency wording
+)
+
+// HistoricalReplies reconstructs released text identities from signed evidence,
+// including the original truncation boundary. These actions are lookup-only:
+// callers must never send them or reopen their attempt budgets.
+func HistoricalReplies(s SourceSnapshot, r ResultSnapshot) []Action {
+	var actions []Action
+	if !validSource(s) {
+		return nil
+	}
+	for _, format := range []replyFormat{signedCurrency, signedUnknown} {
+		if text := receiptReplyText(s, r, format); text != "" {
+			d := s.data
+			actions = append(actions, NewAction(Action{Kind: Reply, ChatID: d.ChatID, ChatType: d.ChatType, MessageID: d.MessageID, SourceID: d.ID, ResultID: resultIdentity(s, r), Text: text}))
+		}
+	}
+	return actions
+}
+
+func receiptReplyText(s SourceSnapshot, r ResultSnapshot, format replyFormat) string {
 	switch s.data.Capture {
 	case CaptureOversize:
 		return "Файл не сохранён: слишком большой. Пришлите файл меньшего размера или фото."
@@ -270,11 +300,19 @@ func replyText(s SourceSnapshot, r ResultSnapshot) string {
 		parts = append(parts, fmt.Sprintf("позиций: %d", n))
 	}
 	if exactDecimal.MatchString(r.total) {
-		amount := "сумма " + strings.ReplaceAll(r.total, ".", ",")
+		total := r.total
+		if format == currentSpend {
+			total = spend.Resolve(&r.total).Amount
+		}
+		amount := "сумма " + strings.ReplaceAll(total, ".", ",")
 		effective := currency.Resolve(&r.currency)
-		amount += " " + effective.Code
-		if effective.Provenance == currency.Defaulted {
-			amount += " (по умолчанию)"
+		if format == signedUnknown && effective.Provenance == currency.Defaulted {
+			amount += " (валюта неизвестна)"
+		} else {
+			amount += " " + effective.Code
+			if effective.Provenance == currency.Defaulted {
+				amount += " (по умолчанию)"
+			}
 		}
 		parts = append(parts, amount)
 	} else if currencyCode.MatchString(r.currency) {

@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"strconv"
-	"strings"
 	"time"
 
 	"github.com/korjavin/chekky/internal/contracts"
@@ -26,9 +25,10 @@ type intentPayload struct {
 	After      []int64 `json:",omitempty"`
 }
 type planned struct {
-	payload  intentPayload
-	sourceID int64
-	resultID *int64
+	payload    intentPayload
+	sourceID   int64
+	resultID   *int64
+	historical []notifications.Action
 }
 
 func identity(v any) string {
@@ -141,19 +141,20 @@ func (r *Runtime) ensure(ctx context.Context, p planned) (storage.Notification, 
 		return storage.Notification{}, ErrRuntime
 	}
 	a := p.payload.Action
-	// Currency wording changed without changing extraction/result versions.
+	// Spend/currency wording changed without changing extraction/result versions.
 	// Honor any old text attempt (sent, ambiguous, failed or interrupted) before
 	// creating a new content identity. Never rewrite its payload or reset it.
-	if a.Kind == notifications.Reply && strings.Contains(a.Text, " EUR (по умолчанию)") {
-		legacy := p.payload
-		legacy.Action.Text = strings.Replace(a.Text, " EUR (по умолчанию)", " (валюта неизвестна)", 1)
-		legacy.Action = notifications.NewAction(legacy.Action)
-		old, err := r.Store.NotificationByKey(ctx, stable(legacy))
-		if err != nil {
-			return storage.Notification{}, err
-		}
-		if old != nil && old.AttemptedAt != nil {
-			return *old, nil
+	if a.Kind == notifications.Reply {
+		for _, previous := range p.historical {
+			legacy := p.payload
+			legacy.Action = previous
+			old, err := r.Store.NotificationByKey(ctx, stable(legacy))
+			if err != nil {
+				return storage.Notification{}, err
+			}
+			if old != nil && old.AttemptedAt != nil {
+				return *old, nil
+			}
 		}
 	}
 	body, err := json.Marshal(p.payload)
@@ -187,10 +188,15 @@ func (r *Runtime) desired(ctx context.Context) (map[string]planned, error) {
 	out := make(map[string]planned)
 	seen := make(map[string]bool)
 	add := func(p planned) error {
-		if _, err := r.ensure(ctx, p); err != nil {
+		n, err := r.ensure(ctx, p)
+		if err != nil {
 			return err
 		}
-		out[stable(p.payload)] = p
+		// A historical attempt can supersede even an already queued replacement.
+		// Only the identity ensure selected may be eligible for delivery.
+		if key := stable(p.payload); n.Intent.StableKey == key {
+			out[key] = p
+		}
 		return nil
 	}
 	for _, source := range sources {
@@ -207,7 +213,7 @@ func (r *Runtime) desired(ctx context.Context) (map[string]planned, error) {
 		}
 		if source.MediaGroupID == nil || *source.MediaGroupID == "" {
 			for _, a := range notifications.Plan(s, result, nil) {
-				if err := add(planned{intentPayload{Action: a}, source.ID, resultReference(a, resultID)}); err != nil {
+				if err := add(planned{payload: intentPayload{Action: a}, sourceID: source.ID, resultID: resultReference(a, resultID), historical: notifications.HistoricalReplies(s, result)}); err != nil {
 					return nil, err
 				}
 			}
@@ -271,7 +277,7 @@ func (r *Runtime) desired(ctx context.Context) (map[string]planned, error) {
 		for i, w := range album.Members {
 			for _, a := range notifications.Plan(members[i].Source, members[i].Result, &as) {
 				if a.Kind == notifications.Reply {
-					if err := add(planned{intentPayload{Action: a}, w.Source.ID, resultReference(a, results[w.Source.ID])}); err != nil {
+					if err := add(planned{payload: intentPayload{Action: a}, sourceID: w.Source.ID, resultID: resultReference(a, results[w.Source.ID]), historical: notifications.HistoricalReplies(members[i].Source, members[i].Result)}); err != nil {
 						return nil, err
 					}
 					continue

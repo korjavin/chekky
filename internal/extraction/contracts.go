@@ -13,6 +13,7 @@ import (
 	"github.com/korjavin/chekky/internal/contracts"
 	"github.com/korjavin/chekky/internal/currency"
 	"github.com/korjavin/chekky/internal/extraction/haiku"
+	"github.com/korjavin/chekky/internal/spend"
 )
 
 // AttemptWriter retains raw provider output and fixed source reference date.
@@ -60,11 +61,13 @@ func OriginalReceiptInput(source contracts.Source, original []byte) (haiku.Input
 // ReceiptSummary is the .7 reply boundary. Counts mean accepted named rows read,
 // never exhaustive item count. All values are tentative machine predictions.
 // Currency alone is not useful. Headers remain nullable extraction evidence;
-// EffectiveCurrency is derived only for useful results, never persisted evidence.
+// EffectiveCurrency and EffectiveSpend are derived only for useful results,
+// never persisted evidence. Headers.Total retains its extracted sign.
 type ReceiptSummary struct {
 	Status                string               `json:"status"`
 	Headers               haiku.ReceiptHeaders `json:"headers"`
 	EffectiveCurrency     *currency.Effective  `json:"effective_currency"`
+	EffectiveSpend        *spend.Effective     `json:"effective_spend"`
 	AcceptedItems         int                  `json:"accepted_items"`
 	QuarantinedItems      int                  `json:"quarantined_items"`
 	QuarantinedHeaders    int                  `json:"quarantined_headers"`
@@ -84,6 +87,7 @@ func SummarizeReceipt(r haiku.ReceiptResult) ReceiptSummary {
 	if summary.Useful {
 		effective := currency.Resolve(r.Headers.Currency)
 		summary.EffectiveCurrency = &effective
+		summary.EffectiveSpend = spend.Resolve(r.Headers.Total)
 	}
 	counts := map[string]int{}
 	for _, row := range r.Rows {

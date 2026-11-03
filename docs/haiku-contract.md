@@ -306,7 +306,8 @@ The .7 call order is:
    `ActiveReceiptResult(ctx, sourceID)` reads last useful; `ReceiptResult(ctx, id)`
    reads any finished attempt; missing records return `sql.ErrNoRows`.
 
-`ReceiptSummary` contains exact nullable extracted headers, `effective_currency`,
+`ReceiptSummary` contains exact nullable signed extracted headers,
+`effective_currency`, `effective_spend`,
 accepted named-row count, quarantine counts, usefulness/status/failure,
 independent completeness/coverage/validity, and a tentative category. The latter
 is the most frequent known item
@@ -318,6 +319,14 @@ classification, useful summaries expose `effective_currency` from the shared
 otherwise EUR with `defaulted` provenance. Non-useful summaries have no effective
 currency. This derived projection does not change extracted fields or raw
 evidence; consumers must reuse it as described in [the technical docs](technical.md).
+For useful results, shared `spend.Resolve` exposes `effective_spend` as exact
+expense `amount` plus `sign_normalized` provenance. It removes only a validated
+leading minus, preserving precision (`-0.00` becomes `0.00`); absent/rejected
+totals remain absent. `Headers.Total`, stored total, raw evidence and item/discount
+signs stay unchanged. Future month (.8) and replay (.10) consumers must use both
+shared projections and retain their provenance. Expense magnitude does not classify
+bank direction or refunds; refund accounting needs explicit future classification
+before aggregation. Neither projection changes usefulness or result versions.
 Provider diagnostics must never become bad-photo replies.
 `partial` without useful data is not a valid empty-photo reply condition.
 
