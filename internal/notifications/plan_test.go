@@ -240,6 +240,73 @@ func TestSnapshotsCopyAndActionsHaveStableIdentity(t *testing.T) {
 	}
 }
 
+func TestReactionAvailable(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		available []ReactionType
+		emoji     string
+		want      bool
+	}{
+		{"nil permits standard stored", nil, StoredEmoji, true},
+		{"nil permits standard extracted", nil, ExtractedEmoji, true},
+		{"empty permits none", []ReactionType{}, StoredEmoji, false},
+		{"listed exact stored", []ReactionType{{Type: "emoji", Emoji: StoredEmoji}}, StoredEmoji, true},
+		{"listed exact extracted", []ReactionType{{Type: "emoji", Emoji: ExtractedEmoji}}, ExtractedEmoji, true},
+		{"unlisted standard", []ReactionType{{Type: "emoji", Emoji: ExtractedEmoji}}, StoredEmoji, false},
+		{"custom is not standard", []ReactionType{{Type: "custom_emoji", Emoji: StoredEmoji}}, StoredEmoji, false},
+		{"variation selector is not exact", []ReactionType{{Type: "emoji", Emoji: "✍️"}}, StoredEmoji, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := ReactionAvailable(tc.available, tc.emoji); got != tc.want {
+				t.Fatalf("ReactionAvailable = %t; want %t", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestAcceptedRowVisibilityHasNoDisplayLimit(t *testing.T) {
+	for _, tc := range []struct {
+		name, rowName     string
+		accepted, visible bool
+	}{
+		{"whitespace prefix", strings.Repeat(" ", 80) + "Milk", true, true},
+		{"newline prefix", "\n\t" + strings.Repeat(" ", 80) + "Milk\n", true, true},
+		{"control and bidi prefix", "\x00\x1b\u202e" + strings.Repeat(" ", 80) + "Milk", true, true},
+		{"sanitized delimiter prefix", strings.Repeat("<@>", 80) + "Milk", true, true},
+		{"only whitespace", strings.Repeat(" ", 80) + "\n\t", true, false},
+		{"only controls and bidi", "\x00\x1b\u202e\u2066\n", true, false},
+		{"visible punctuation retained", "<@> [] ** ``,", true, true},
+		{"no visible name after sanitizing", "<@> [] ** ``", true, false},
+		{"rejected named row", strings.Repeat(" ", 80) + "Milk", false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := resultInput()
+			r.Rows = []RowInput{{Accepted: tc.accepted, Name: ptr(tc.rowName), Category: "groceries"}}
+			snapshot := NewResultSnapshot(r)
+			count, category := acceptedRows(snapshot)
+			actions := Plan(NewSourceSnapshot(sourceInput()), snapshot, nil)
+			if tc.accepted && tc.visible {
+				if count != 1 || category != "продукты" || textOf(actions) != "Удалось прочитать часть данных: позиций: 1, похоже: продукты." || emojiOf(actions) != ExtractedEmoji {
+					t.Fatalf("accepted visible row lost: count=%d category=%q actions=%+v", count, category, actions)
+				}
+			} else if count != 0 || category != "" || textOf(actions) != "" || emojiOf(actions) != StoredEmoji {
+				t.Fatalf("unnamed/rejected row counted: count=%d category=%q actions=%+v", count, category, actions)
+			}
+		})
+	}
+	// Visible prefixed names also participate in the category majority.
+	r := resultInput()
+	r.Rows = []RowInput{
+		{Accepted: true, Name: ptr(strings.Repeat(" ", 80) + "Milk"), Category: "groceries"},
+		{Accepted: true, Name: ptr("\n" + strings.Repeat(" ", 80) + "Bread"), Category: "groceries"},
+		named("health"),
+	}
+	count, category := acceptedRows(NewResultSnapshot(r))
+	if count != 3 || category != "продукты" {
+		t.Fatalf("prefix changed known-category majority: count=%d category=%q", count, category)
+	}
+}
+
 func TestKnownReactionAvailability(t *testing.T) {
 	for _, tc := range []struct {
 		name      string

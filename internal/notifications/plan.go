@@ -121,10 +121,19 @@ func desiredReaction(s SourceSnapshot, r ResultSnapshot) string {
 }
 
 func reactionAllowed(s SourceInput, emoji string) bool {
-	if !s.ReactionsKnown || s.AvailableReactions == nil {
+	return !s.ReactionsKnown || ReactionAvailable(s.AvailableReactions, emoji)
+}
+
+// ReactionAvailable checks standard emoji availability from Telegram chat
+// metadata. A nil list means all standard emojis; a non-nil list (including
+// empty) permits only exact matches of type "emoji". Callers handle unknown
+// metadata and reaction clearing separately; this does not validate the emoji
+// against Telegram's standard emoji set or grant authorization to send.
+func ReactionAvailable(available []ReactionType, emoji string) bool {
+	if available == nil {
 		return true
 	}
-	for _, r := range s.AvailableReactions {
+	for _, r := range available {
 		if r.Type == "emoji" && r.Emoji == emoji {
 			return true
 		}
@@ -190,7 +199,9 @@ func acceptedRows(r ResultSnapshot) (int, string) {
 	count, known := 0, 0
 	categories := map[string]int{}
 	for _, row := range r.rows {
-		if !row.accepted || clean(row.name, 80) == "" {
+		// Names are never rendered. Check the entire sanitized name for visible
+		// content; leading whitespace must not consume a display rune budget.
+		if !row.accepted || clean(row.name, utf8.RuneCountInString(row.name)) == "" {
 			continue
 		}
 		count++

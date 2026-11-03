@@ -74,17 +74,8 @@ func (s *Sender) Send(ctx context.Context, action notifications.Action, gate Gat
 	if chat.ID != action.ChatID || chat.ID >= 0 || (chat.Type != "group" && chat.Type != "supergroup") {
 		return OutputOutcome{Status: OutputRejected, Code: "chat_mismatch"}
 	}
-	if action.Kind == notifications.Reaction && action.Emoji != "" && chat.AvailableReactions != nil {
-		permitted := false
-		for _, reaction := range chat.AvailableReactions {
-			if reaction.Type == "emoji" && reaction.Emoji == action.Emoji {
-				permitted = true
-				break
-			}
-		}
-		if !permitted {
-			return OutputOutcome{Status: OutputRejected, Code: "reaction_unavailable"}
-		}
+	if action.Kind == notifications.Reaction && action.Emoji != "" && !notifications.ReactionAvailable(chat.AvailableReactions, action.Emoji) {
+		return OutputOutcome{Status: OutputRejected, Code: "reaction_unavailable"}
 	}
 	if ctx.Err() != nil {
 		return OutputOutcome{Status: OutputRetryable, Code: "cancelled_before_output"}
