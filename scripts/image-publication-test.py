@@ -152,20 +152,26 @@ class PublicationTests(unittest.TestCase):
             PUB.manifest_digest(b'{"schemaVersion":2,"manifests":[]}', CONFIG_ID)
 
     def test_config_hash_uses_exported_bytes_not_store_dependent_image_id(self):
-        # Docker save's manifest/config layout, observed with the local OCI store.
+        # Classic Docker save names the config at the root; containerd's OCI
+        # layout uses blobs/sha256. Neither layout's hash depends on inspect .Id.
         body = json.dumps({"os": "linux", "architecture": "amd64", "config": config()["Config"]}).encode()
         expected = "sha256:" + hashlib.sha256(body).hexdigest()
-        stream = io.BytesIO()
-        with tarfile.open(fileobj=stream, mode="w") as archive:
-            for name, data in (("manifest.json", b'[{"Config":"blobs/sha256/config","Layers":[]}]'),
-                               ("blobs/sha256/config", body)):
-                info = tarfile.TarInfo(name)
-                info.size = len(data)
-                archive.addfile(info, io.BytesIO(data))
-        with patch.object(PUB, "run", return_value=stream.getvalue()):
-            self.assertEqual(PUB.exported_config_digest(PUB.IMAGE, SYNTHETIC_SHA), expected)
-            with self.assertRaises(ValueError):
-                PUB.exported_config_digest(PUB.IMAGE, "c" * 40)
+        for layout, name, image_id in (("classic", expected[7:] + ".json", expected),
+                                       ("containerd", "blobs/sha256/" + expected[7:], "sha256:" + "e" * 64)):
+            with self.subTest(store=layout):
+                inspected = config() | {"Id": image_id}
+                PUB.inspect_config(inspected, SYNTHETIC_SHA)
+                stream = io.BytesIO()
+                manifest = json.dumps([{"Config": name, "Layers": []}]).encode()
+                with tarfile.open(fileobj=stream, mode="w") as archive:
+                    for path, data in (("manifest.json", manifest), (name, body)):
+                        info = tarfile.TarInfo(path)
+                        info.size = len(data)
+                        archive.addfile(info, io.BytesIO(data))
+                with patch.object(PUB, "run", return_value=stream.getvalue()):
+                    self.assertEqual(PUB.exported_config_digest(PUB.IMAGE, SYNTHETIC_SHA), expected)
+                    with self.assertRaises(ValueError):
+                        PUB.exported_config_digest(PUB.IMAGE, "c" * 40)
 
     def test_registry_diagnostics_never_echo_token(self):
         result = subprocess.CompletedProcess(["docker", "push"], 1, SYNTHETIC_TOKEN.encode(),
