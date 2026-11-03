@@ -49,9 +49,10 @@ type RejectedHeader struct {
 // factual completeness. Useful partial results may be activated.
 type ReceiptResult struct {
 	Result
-	Headers         ReceiptHeaders   `json:"headers"`
-	RejectedHeaders []RejectedHeader `json:"rejected_headers"`
-	StructuralValid bool             `json:"structural_valid"`
+	Headers         ReceiptHeaders     `json:"headers"`
+	RejectedHeaders []RejectedHeader   `json:"rejected_headers"`
+	StructuralValid bool               `json:"structural_valid"`
+	PDFRejection    *PDFInputRejection `json:"pdf_rejection,omitempty"`
 	seal            string
 }
 
@@ -76,13 +77,17 @@ func (r ReceiptResult) ValidateWrite() error {
 
 func (c *Client) ExtractReceipt(ctx context.Context, input Input) (out ReceiptResult, err error) {
 	out.RejectedHeaders = []RejectedHeader{}
-	out.Result, err = c.extract(ctx, input, receiptPrompt, receiptSchema(), ReceiptPromptVersion, ReceiptSchemaVersion, "receipt_contract", func(r *Result, text string, limit int) error {
+	instruction, contract, pv, sv := receiptPrompt, receiptSchema(), ReceiptPromptVersion, ReceiptSchemaVersion
+	if input.Document != nil || input.PreprocessorVersion == PDFOriginalInputVersion {
+		instruction, contract, pv, sv = pdfReceiptPrompt, pdfReceiptSchema(), PDFReceiptPromptVersion, PDFReceiptSchemaVersion
+	}
+	out.Result, err = c.extract(ctx, input, instruction, contract, pv, sv, "receipt_contract", func(r *Result, text string, limit int) error {
 		return validateReceipt(&out, r, text, limit)
 	})
 	// Unsupported originals fail before the common transport constructs image
 	// evidence. Retain their actual byte hash too, so persistence can verify
 	// source binding even for a PDF/size/dimension failure with no API call.
-	if input.PreprocessorVersion == OriginalPreprocessorVersion && len(input.Images) == 1 && len(out.Provenance.Images) == 0 {
+	if input.Document == nil && input.PreprocessorVersion == OriginalPreprocessorVersion && len(input.Images) == 1 && len(out.Provenance.Images) == 0 {
 		img := input.Images[0]
 		out.Provenance.Images = []Evidence{{ImageIndex: 1, Page: img.Page, Tile: img.Tile, SHA256: digest(img.Bytes)}}
 	}
@@ -91,9 +96,13 @@ func (c *Client) ExtractReceipt(ctx context.Context, input Input) (out ReceiptRe
 		out.StructuralValid = false
 		// Originals remain saved. Unsupported input is a processing limitation,
 		// never evidence that the user should resend a photo.
-		switch out.Failure.Code {
-		case "input_image_size", "input_image_format", "input_image_dimensions", "input_request_size":
-			out.Status = "unsupported"
+		if sv == PDFReceiptSchemaVersion {
+			out.classifyPDFRejection()
+		} else {
+			switch out.Failure.Code {
+			case "input_image_size", "input_image_format", "input_image_dimensions", "input_request_size":
+				out.Status = "unsupported"
+			}
 		}
 	}
 	b, _ := json.Marshal(out)
@@ -149,7 +158,7 @@ func validateReceipt(out *ReceiptResult, r *Result, text string, limit int) erro
 	out.StructuralValid = true
 	if out.Headers.Merchant != nil || out.Headers.Date != nil || out.Headers.Total != nil || len(r.Rows) > 0 {
 		r.Status = "useful"
-	} else if len(r.Rejected) > 0 || len(out.RejectedHeaders) > 0 || !r.ReportedComplete || !r.Provenance.Coverage.Complete {
+	} else if len(r.Rejected) > 0 || len(out.RejectedHeaders) > 0 || !r.ReportedComplete || !receiptInputIncluded(r.Provenance) {
 		r.Status = "partial" // no useful data, but not a confidently empty response
 	} else {
 		r.Status = "empty"
