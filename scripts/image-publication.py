@@ -58,6 +58,8 @@ def validate(repository, value):
     require(git(repository, "rev-parse", sha + "^{commit}") == sha, "source resolution changed")
     # Full history comes from the trusted main checkout, with no persisted auth.
     run(["git", "-C", str(repository), "merge-base", "--is-ancestor", sha, "refs/remotes/origin/main"])
+    require(sha in git(repository, "rev-list", "--first-parent", "refs/remotes/origin/main").splitlines(),
+            "selected source must be a main-line commit, not an intermediate PR commit")
     return sha
 
 

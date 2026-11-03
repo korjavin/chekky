@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Offline adversarial checks; no registry, Docker daemon or real credentials."""
 import hashlib
+from contextlib import redirect_stdout
 import importlib.util
 import io
 import json
@@ -65,6 +66,15 @@ class PublicationTests(unittest.TestCase):
                 PUB.validate(repo, branch)
             git("update-ref", "refs/remotes/origin/main", branch)
             self.assertEqual(PUB.validate(repo, branch), branch)
+            git("checkout", "main")
+            git("-c", "user.name=Synthetic", "-c", "user.email=synthetic@example.invalid",
+                "merge", "--no-ff", "unmerged", "-m", "reviewed merge")
+            merged = git("rev-parse", "HEAD")
+            git("update-ref", "refs/remotes/origin/main", merged)
+            self.assertEqual(PUB.validate(repo, merged), merged)
+            self.assertEqual(PUB.validate(repo, base), base)
+            with self.assertRaisesRegex(ValueError, "intermediate PR commit"):
+                PUB.validate(repo, branch)
 
     def test_auth_protocol_pipe_only_fixed_host_no_storage_and_no_disk_token(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -180,14 +190,14 @@ class PublicationTests(unittest.TestCase):
                 self.assertNotIn(SYNTHETIC_TOKEN, " ".join(args))
                 self.assertNotIn(SYNTHETIC_TOKEN, (configs[-1] / "config.json").read_text())
                 return b""
-            with patch.dict(os.environ, env), patch.object(PUB, "image_config", return_value=config()), \
+            with redirect_stdout(io.StringIO()), patch.dict(os.environ, env), patch.object(PUB, "image_config", return_value=config()), \
                  patch.object(PUB, "exported_config_digest", return_value=CONFIG_ID), \
                  patch.object(PUB, "run", side_effect=push), patch.object(PUB, "remote", side_effect=ValueError("mismatch")):
                 with self.assertRaises(ValueError):
                     PUB.publish(state, artifact, SYNTHETIC_SHA)
                 self.assertFalse(artifact.exists())
                 self.assertFalse(configs[-1].exists())
-            with patch.dict(os.environ, env), patch.object(PUB, "image_config", return_value=config()), \
+            with redirect_stdout(io.StringIO()), patch.dict(os.environ, env), patch.object(PUB, "image_config", return_value=config()), \
                  patch.object(PUB, "exported_config_digest", return_value=CONFIG_ID), \
                  patch.object(PUB, "run", side_effect=push), patch.object(PUB, "remote", return_value="sha256:" + "d" * 64):
                 PUB.publish(state, artifact, SYNTHETIC_SHA)

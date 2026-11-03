@@ -20,7 +20,8 @@ for launch. Successful publication does not establish runtime readiness.
 The operator must confirm independent review and green CI for the full selected
 commit. Main ancestry proves merged history, not the quality or existence of
 review; review is a separate mandatory operator gate. The workflow accepts only
-40 lowercase hex characters, confirms a commit on fetched main history, and
+40 lowercase hex characters, confirms ancestry and membership in fetched main's
+first-parent history (rejecting intermediate merged PR-branch commits), and
 checks out that exact commit with persisted credentials disabled. Publisher code
 comes from the dispatched main workflow commit, separately from selected source.
 Dispatch only with `--ref main`; other refs are rejected by the job guard.
