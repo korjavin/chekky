@@ -28,6 +28,7 @@ type OutputOutcome struct {
 	Code       string
 	RetryAfter time.Duration
 	MessageID  int64
+	SentAt     time.Time
 }
 
 // Sender uses Client's fixed hosted endpoint, redacted errors, bounded reads,
@@ -105,7 +106,11 @@ func (s *Sender) Send(ctx context.Context, action notifications.Action, gate Gat
 		if sent.MessageID <= 0 || sent.Chat.ID != chat.ID || sent.Chat.Type != chat.Type {
 			return OutputOutcome{Status: OutputAmbiguous, Code: "invalid_output_response"}
 		}
-		return OutputOutcome{Status: OutputSent, Code: "sent", MessageID: sent.MessageID}
+		out := OutputOutcome{Status: OutputSent, Code: "sent", MessageID: sent.MessageID}
+		if sent.Date > 0 {
+			out.SentAt = time.Unix(sent.Date, 0).UTC()
+		}
+		return out
 	}
 	request := struct {
 		ChatID    int64                        `json:"chat_id"`

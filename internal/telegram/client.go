@@ -62,6 +62,7 @@ type Message struct {
 // the immediate quoted message; never infer a receipt from a reply chain.
 type ReplyMessage struct {
 	MessageID  int64                   `json:"message_id"`
+	Date       int64                   `json:"date"`
 	Chat       Chat                    `json:"chat"`
 	From       *contracts.UserSnapshot `json:"from"`
 	SenderChat *contracts.ChatSnapshot `json:"sender_chat"`

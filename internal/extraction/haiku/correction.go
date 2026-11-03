@@ -14,9 +14,9 @@ import (
 )
 
 const (
-	CorrectionPromptVersion = "haiku-correction-v1"
-	CorrectionSchemaVersion = "haiku-correction-v1"
-	CorrectionVersion       = "haiku-correction-v1.categories-v1"
+	CorrectionPromptVersion = "haiku-correction-v2"
+	CorrectionSchemaVersion = "haiku-correction-v2"
+	CorrectionVersion       = "haiku-correction-v2.categories-v1"
 )
 
 // CorrectionInput is private, already authorized and resolved to ONE source.
@@ -26,6 +26,7 @@ type CorrectionInput struct {
 	Snapshot    corrections.Snapshot
 	Text        string
 	MessageTime time.Time
+	Context     *corrections.AnswerContext
 }
 
 // CorrectionEvidence is neutral private response evidence for the caller to
@@ -36,13 +37,15 @@ type CorrectionEvidence struct {
 }
 
 // CorrectionDecision is a detached copy returned only by Checked. Kind is apply,
-// clarify, no_correction, or error. Only apply has Patch; only clarify has Question.
+// clarify, no_correction, or error. Only apply has Patch; only clarify has
+// Question and an optional validated Proposal (never an applicable Patch).
 // Pass this ORIGINAL Revision with Patch to Store.ApplyCorrection. On conflict,
 // reread and reinterpret; never attach a fresh token to this patch.
 type CorrectionDecision struct {
 	Kind           string
 	Question       string
 	Patch          *corrections.Patch
+	Proposal       *corrections.Proposal
 	Revision       corrections.Revision
 	SnapshotSHA256 string
 	ReferenceDate  string
@@ -79,6 +82,12 @@ func (r CorrectionResult) Checked() (CorrectionDecision, error) {
 	d := r.state.decision
 	if d.Kind == "apply" && (d.Patch == nil || validateCorrectionPatch(*d.Patch, r.state.snapshot.Items) != nil) {
 		return CorrectionDecision{}, &Failure{Code: "correction_result_unvalidated"}
+	}
+	if d.Proposal != nil {
+		base, err := correctionBaseline(d.Proposal.Snapshot)
+		if err != nil || d.Kind != "clarify" || d.Proposal.Snapshot.Revision != d.Revision || validateCorrectionPatch(d.Proposal.Patch, base.Items) != nil {
+			return CorrectionDecision{}, &Failure{Code: "correction_result_unvalidated"}
+		}
 	}
 	return cloneDecision(d), nil
 }
@@ -141,10 +150,14 @@ func validateCorrectionPatch(p corrections.Patch, items []corrections.Item) erro
 func (c *Client) InterpretCorrection(ctx context.Context, input CorrectionInput) (CorrectionResult, error) {
 	d := CorrectionDecision{Kind: "error", Revision: input.Snapshot.Revision, Evidence: CorrectionEvidence{Version: CorrectionVersion}}
 	snapshot, err := correctionBaseline(input.Snapshot)
+	// Capture a detached complete baseline before any provider/transport runs.
+	baselineJSON, _ := json.Marshal(input.Snapshot)
+	var trustedSnapshot corrections.Snapshot
+	_ = json.Unmarshal(baselineJSON, &trustedSnapshot)
 	finish := func(f *Failure) (CorrectionResult, error) {
 		d.Failure = f
 		if f != nil {
-			d.Kind, d.Question, d.Patch = "error", "", nil
+			d.Kind, d.Question, d.Patch, d.Proposal = "error", "", nil, nil
 		}
 		result := CorrectionResult{state: &correctionState{decision: cloneDecision(d), snapshot: snapshot}}
 		if f != nil {
@@ -171,11 +184,58 @@ func (c *Client) InterpretCorrection(ctx context.Context, input CorrectionInput)
 	}
 	b, _ := json.Marshal(snapshot)
 	d.SnapshotSHA256 = digest(b)
+	var answer any
+	if a := input.Context; a != nil {
+		if len(a.Question) == 0 || len(a.Question) > 2048 || !utf8.ValidString(a.Question) || len(a.OriginalText) == 0 || len(a.OriginalText) > corrections.MaxTextBytes || !utf8.ValidString(a.OriginalText) || a.OriginalTime.IsZero() || a.OriginalTime.Unix() <= 0 || a.OriginalTime.Year() > 9999 {
+			return finish(&Failure{Code: "correction_input_context"})
+		}
+		var old *correctionSnapshot
+		var patch *corrections.Patch
+		stale := false
+		if p := a.Proposal; p != nil {
+			baseline, e := correctionBaseline(p.Snapshot)
+			if e != nil || p.Snapshot.Revision.SourceID != input.Snapshot.Revision.SourceID || validateCorrectionPatch(p.Patch, baseline.Items) != nil {
+				return finish(&Failure{Code: "correction_input_proposal"})
+			}
+			old, patch = &baseline, &p.Patch
+			stale = p.Snapshot.Revision != input.Snapshot.Revision
+			if corrections.Affirmative(input.Text) {
+				// Revalidate against the CURRENT full revision. A changed overlay
+				// or machine baseline cannot be silently confirmed or relabelled.
+				if stale {
+					d.Kind, d.Question = "clarify", "Данные чека изменились. Какое исправление нужно применить сейчас?"
+					return finish(nil)
+				}
+				if validateCorrectionPatch(p.Patch, snapshot.Items) != nil {
+					return finish(&Failure{Code: "correction_input_proposal"})
+				}
+				d.Kind, d.Patch = "apply", &p.Patch
+				return finish(nil)
+			}
+		}
+		answer = struct {
+			Question              string              `json:"question"`
+			OriginalText          string              `json:"original_text"`
+			OriginalReferenceDate string              `json:"original_reference_date"`
+			ProposedPatch         *corrections.Patch  `json:"proposed_patch"`
+			OldReceipt            *correctionSnapshot `json:"old_receipt"`
+			Stale                 bool                `json:"stale"`
+		}{a.Question, a.OriginalText, a.OriginalTime.In(berlin).Format("2006-01-02"), patch, old, stale}
+	}
+	if code, ok := corrections.CategoryAlias(input.Text); ok {
+		d.Kind, d.Patch = "apply", &corrections.Patch{Category: corrections.Field{Present: true, Value: &code}}
+		return finish(nil)
+	}
+	if input.Context == nil && corrections.Affirmative(input.Text) {
+		d.Kind = "no_correction"
+		return finish(nil)
+	}
 	data, _ := json.Marshal(struct {
 		ReferenceDate string             `json:"reference_date"`
 		Receipt       correctionSnapshot `json:"receipt"`
 		HumanText     string             `json:"human_text"`
-	}{d.ReferenceDate, snapshot, input.Text})
+		AnswerContext any                `json:"answer_context,omitempty"`
+	}{d.ReferenceDate, snapshot, input.Text, answer})
 	body, _ := json.Marshal(map[string]any{"model": Model, "max_tokens": c.tokens, "stream": false, "system": correctionPrompt, "messages": []any{map[string]any{"role": "user", "content": []any{map[string]any{"type": "text", "text": string(data)}}}}, "output_config": map[string]any{"format": map[string]any{"type": "json_schema", "schema": json.RawMessage(correctionSchema())}}})
 	response := c.sendMessages(ctx, body, corrections.MaxRawBytes)
 	// Oversized responses are rejected in full, never clipped and then accepted.
@@ -196,5 +256,9 @@ func (c *Client) InterpretCorrection(ctx context.Context, input CorrectionInput)
 		return finish(&Failure{Code: "correction_contract"})
 	}
 	d.Kind, d.Question, d.Patch = kind, question, patch
+	if kind == "clarify" && patch != nil {
+		d.Proposal = &corrections.Proposal{Snapshot: trustedSnapshot, Patch: *patch}
+		d.Patch = nil
+	}
 	return finish(nil)
 }

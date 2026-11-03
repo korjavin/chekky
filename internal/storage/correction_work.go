@@ -3,6 +3,7 @@ package storage
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	"strings"
 	"time"
@@ -145,6 +146,16 @@ func finishCorrection(ctx context.Context, tx *sql.Tx, id int64, kind string, re
 // FinishCorrection persists one clarification, silent no_correction, or silent
 // operator failure. Clarification is bounded to 2048 UTF-8 bytes; no partial apply.
 func (s *Store) FinishCorrection(ctx context.Context, claim CorrectionClaim, kind string, question *string, evidence InterpretationEvidence, now time.Time) (CorrectionOutcome, error) {
+	return s.finishCorrectionProposal(ctx, claim, kind, question, nil, evidence, now)
+}
+
+// FinishCorrectionProposal stores a proposed patch and its complete trusted
+// baseline atomically with the question; it never applies that patch.
+func (s *Store) FinishCorrectionProposal(ctx context.Context, claim CorrectionClaim, question string, proposal *corrections.Proposal, evidence InterpretationEvidence, now time.Time) (CorrectionOutcome, error) {
+	return s.finishCorrectionProposal(ctx, claim, "clarification", &question, proposal, evidence, now)
+}
+
+func (s *Store) finishCorrectionProposal(ctx context.Context, claim CorrectionClaim, kind string, question *string, proposal *corrections.Proposal, evidence InterpretationEvidence, now time.Time) (CorrectionOutcome, error) {
 	if !validWorkTime(now) || !validInterpretation(evidence) || (kind != "clarification" && kind != "no_correction" && kind != "failed") || (kind == "clarification" && (question == nil || len(*question) > 2048 || !utf8.ValidString(*question) || strings.TrimSpace(*question) == "")) || (kind != "clarification" && question != nil) {
 		return CorrectionOutcome{}, corrections.ErrInvalid
 	}
@@ -160,11 +171,38 @@ func (s *Store) FinishCorrection(ctx context.Context, claim CorrectionClaim, kin
 	if e != sql.ErrNoRows {
 		return CorrectionOutcome{}, safeLedger(ctx, e)
 	}
-	if _, e = liveCorrectionClaim(ctx, tx, claim, now); e != nil {
+	event, e := liveCorrectionClaim(ctx, tx, claim, now)
+	if e != nil {
 		return CorrectionOutcome{}, e
+	}
+	var proposalJSON []byte
+	if proposal != nil {
+		if kind != "clarification" || event.SourceID == nil || proposal.Snapshot.Revision.SourceID != *event.SourceID {
+			return CorrectionOutcome{}, corrections.ErrInvalid
+		}
+		current, _, err := effectiveReceipt(ctx, tx, *event.SourceID)
+		if err != nil {
+			return CorrectionOutcome{}, err
+		}
+		if current.Revision != proposal.Snapshot.Revision {
+			return CorrectionOutcome{}, corrections.ErrConflict
+		}
+		if _, err = proposal.Patch.ResolveItems(current.Items, func(int) string { return "validation-only" }); err != nil {
+			return CorrectionOutcome{}, err
+		}
+		// Persist the actual current baseline, never a caller-supplied item list.
+		proposalJSON, e = json.Marshal(corrections.Proposal{Snapshot: current, Patch: proposal.Patch})
+		if e != nil || len(proposalJSON) > 262144 {
+			return CorrectionOutcome{}, corrections.ErrInvalid
+		}
 	}
 	if e = finishCorrection(ctx, tx, claim.EventID, kind, nil, question, evidence); e != nil {
 		return CorrectionOutcome{}, e
+	}
+	if proposalJSON != nil {
+		if _, e = tx.ExecContext(ctx, `INSERT INTO correction_proposals(event_id,proposal_json) VALUES(?,?)`, claim.EventID, proposalJSON); e != nil {
+			return CorrectionOutcome{}, safeLedger(ctx, e)
+		}
 	}
 	out, e := readCorrectionOutcome(ctx, tx, claim.EventID)
 	if e != nil {
@@ -295,6 +333,14 @@ func (s *Store) RecordCorrectionOutput(ctx context.Context, a CorrectionOutputAt
 		}
 		if e = recordSentReference(ctx, tx, *r); e != nil {
 			return e
+		}
+		if out.Kind == "clarification" && !o.SentAt.IsZero() {
+			if o.SentAt.After(now) {
+				return corrections.ErrInvalid
+			}
+			if e = saveQuestion(ctx, tx, out.EventID, MessageKey{r.ChatID, r.MessageID}, o.SentAt, true); e != nil {
+				return e
+			}
 		}
 	}
 	_, e = tx.ExecContext(ctx, `UPDATE correction_outcomes SET delivery_state=?,delivery_reason=? WHERE event_id=?`, o.State, o.Reason, out.EventID)

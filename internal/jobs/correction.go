@@ -56,8 +56,12 @@ func (r *Runtime) WorkCorrection(ctx context.Context) error {
 	if !r.authorized(source) {
 		return finish("failed", nil, local)
 	}
+	answer, err := r.Store.CorrectionAnswerContext(ctx, event.ID)
+	if err != nil {
+		return err
+	}
 	op, cancel := context.WithTimeout(ctx, operationTimeout)
-	result, interpretErr := r.Interpreter.InterpretCorrection(op, haiku.CorrectionInput{Snapshot: snapshot, Text: event.Message.Text, MessageTime: event.Message.Date})
+	result, interpretErr := r.Interpreter.InterpretCorrection(op, haiku.CorrectionInput{Snapshot: snapshot, Text: event.Message.Text, MessageTime: event.Message.Date, Context: answer})
 	cancel()
 	// ALWAYS inspect the sealed result, including failures returned with err.
 	decision, checkedErr := result.Checked()
@@ -95,21 +99,20 @@ func (r *Runtime) WorkCorrection(ctx context.Context) error {
 			return ErrRuntime
 		}
 		_, err = r.Store.ApplyCorrection(cleanup, *claim, decision.Revision, *decision.Patch, evidence, r.now())
-		if errors.Is(err, corrections.ErrConflict) {
-			// Release for a fresh snapshot AND fresh interpretation. Never attach
-			// a new revision to an old patch or reuse stale item IDs.
-			if event.Attempts < storage.MaxCorrectionAttempts {
-				return r.Store.RetryCorrection(cleanup, *claim, storage.Retry{Reason: storage.ReasonUnavailable, NextAt: r.now().Add(backoff(event.Attempts))}, r.now())
-			}
-			question := "Данные чека изменились. Какое исправление нужно применить сейчас?"
-			return finishResult("clarification", &question)
-		}
 	case "clarify":
-		err = finishResult("clarification", &decision.Question)
+		_, err = r.Store.FinishCorrectionProposal(cleanup, *claim, decision.Question, decision.Proposal, evidence, r.now())
 	case "no_correction":
 		err = finishResult("no_correction", nil)
 	default:
 		return ErrRuntime
+	}
+	if errors.Is(err, corrections.ErrConflict) {
+		// Apply AND proposal persistence fence the entire original revision.
+		if event.Attempts < storage.MaxCorrectionAttempts {
+			return r.Store.RetryCorrection(cleanup, *claim, storage.Retry{Reason: storage.ReasonUnavailable, NextAt: r.now().Add(backoff(event.Attempts))}, r.now())
+		}
+		question := "Данные чека изменились. Какое исправление нужно применить сейчас?"
+		return finishResult("clarification", &question)
 	}
 	if err != nil {
 		return err
@@ -191,6 +194,7 @@ func (r *Runtime) DeliverCorrections(ctx context.Context) error {
 		delivery := deliveryOutcome(result, 0, r.now())
 		if result.Status == telegram.OutputSent && result.MessageID > 0 && out.SourceID != nil {
 			delivery.SentReference = &storage.SentReference{ChatID: out.ChatID, MessageID: result.MessageID, SourceID: *out.SourceID, Kind: kind}
+			delivery.SentAt = result.SentAt
 		}
 		cleanup, done := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		err = r.Store.RecordCorrectionOutput(cleanup, attempt, delivery, r.now())

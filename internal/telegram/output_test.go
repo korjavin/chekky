@@ -87,7 +87,7 @@ func TestOutputQuotesActualSourceWithPlainTextAndExactReactions(t *testing.T) {
 					if !preview.Disabled {
 						t.Error("link previews enabled")
 					}
-					io.WriteString(w, `{"ok":true,"result":{"message_id":99,"chat":{"id":-100,"type":"supergroup"}}}`)
+					io.WriteString(w, `{"ok":true,"result":{"message_id":99,"date":1793651000,"chat":{"id":-100,"type":"supergroup"}}}`)
 				} else {
 					if !strings.HasSuffix(r.URL.Path, "/setMessageReaction") || string(body["message_id"]) != "22" {
 						t.Error("wrong reaction target")
@@ -111,8 +111,8 @@ func TestOutputQuotesActualSourceWithPlainTextAndExactReactions(t *testing.T) {
 			if got.Status != OutputSent || calls != 2 {
 				t.Fatalf("outcome %+v calls %d", got, calls)
 			}
-			if kind == notifications.Reply && got.MessageID != 99 {
-				t.Fatal("sent message identity lost")
+			if kind == notifications.Reply && (got.MessageID != 99 || got.SentAt.Unix() != 1793651000) {
+				t.Fatal("sent message identity/timestamp lost")
 			}
 		})
 	}

@@ -72,10 +72,14 @@ func (i *Ingress) Accept(ctx context.Context, offset int64, update Update) error
 					if err := i.Store.RecoverBotSummaryReference(ctx, *human.Reply, reply.Text); err != nil {
 						return err
 					}
-				} else {
-					// An incoming human message cannot be a confirmed outgoing bot
-					// message. Keep an explicit, deterministically unmapped reply
-					// key so rejected quotes never fall back to the implicit slot.
+					if reply.Date > 0 {
+						if err := i.Store.RecoverClarificationContext(ctx, *human.Reply, reply.Text, time.Unix(reply.Date, 0).UTC()); err != nil {
+							return err
+						}
+					}
+				} else if reply.Chat.ID != m.Chat.ID || reply.SenderChat != nil || reply.From == nil || reply.From.IsBot || reply.From.ID == nil || *reply.From.ID != human.AuthorUserID {
+					// Neither our authenticated bot nor this actual human's own
+					// message. Preserve explicit rejection, never implicit fallback.
 					human.Reply = &storage.MessageKey{ChatID: m.Chat.ID, MessageID: m.MessageID}
 				}
 			}
