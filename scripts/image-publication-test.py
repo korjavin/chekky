@@ -2,11 +2,13 @@
 """Offline adversarial checks; no registry, Docker daemon or real credentials."""
 import hashlib
 import importlib.util
+import io
 import json
 import os
 from pathlib import Path
 import subprocess
 import sys
+import tarfile
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -119,7 +121,7 @@ class PublicationTests(unittest.TestCase):
             if args[1] == "pull":
                 return b""
             self.fail("unexpected Docker command")
-        with patch.object(PUB, "run", side_effect=docker):
+        with patch.object(PUB, "run", side_effect=docker), patch.object(PUB, "exported_config_digest", return_value=CONFIG_ID):
             self.assertEqual(PUB.remote(evidence()), expected)
             self.assertEqual(calls[1][-1], PUB.IMAGE + "@" + expected)
             self.assertEqual(calls[2][-1], PUB.IMAGE + "@" + expected)
@@ -138,6 +140,22 @@ class PublicationTests(unittest.TestCase):
             PUB.manifest_digest(raw, "sha256:" + "0" * 64)
         with self.assertRaises(ValueError):
             PUB.manifest_digest(b'{"schemaVersion":2,"manifests":[]}', CONFIG_ID)
+
+    def test_config_hash_uses_exported_bytes_not_store_dependent_image_id(self):
+        # Docker save's manifest/config layout, observed with the local OCI store.
+        body = json.dumps({"os": "linux", "architecture": "amd64", "config": config()["Config"]}).encode()
+        expected = "sha256:" + hashlib.sha256(body).hexdigest()
+        stream = io.BytesIO()
+        with tarfile.open(fileobj=stream, mode="w") as archive:
+            for name, data in (("manifest.json", b'[{"Config":"blobs/sha256/config","Layers":[]}]'),
+                               ("blobs/sha256/config", body)):
+                info = tarfile.TarInfo(name)
+                info.size = len(data)
+                archive.addfile(info, io.BytesIO(data))
+        with patch.object(PUB, "run", return_value=stream.getvalue()):
+            self.assertEqual(PUB.exported_config_digest(PUB.IMAGE, SYNTHETIC_SHA), expected)
+            with self.assertRaises(ValueError):
+                PUB.exported_config_digest(PUB.IMAGE, "c" * 40)
 
     def test_registry_diagnostics_never_echo_token(self):
         result = subprocess.CompletedProcess(["docker", "push"], 1, SYNTHETIC_TOKEN.encode(),
@@ -163,12 +181,14 @@ class PublicationTests(unittest.TestCase):
                 self.assertNotIn(SYNTHETIC_TOKEN, (configs[-1] / "config.json").read_text())
                 return b""
             with patch.dict(os.environ, env), patch.object(PUB, "image_config", return_value=config()), \
+                 patch.object(PUB, "exported_config_digest", return_value=CONFIG_ID), \
                  patch.object(PUB, "run", side_effect=push), patch.object(PUB, "remote", side_effect=ValueError("mismatch")):
                 with self.assertRaises(ValueError):
                     PUB.publish(state, artifact, SYNTHETIC_SHA)
                 self.assertFalse(artifact.exists())
                 self.assertFalse(configs[-1].exists())
             with patch.dict(os.environ, env), patch.object(PUB, "image_config", return_value=config()), \
+                 patch.object(PUB, "exported_config_digest", return_value=CONFIG_ID), \
                  patch.object(PUB, "run", side_effect=push), patch.object(PUB, "remote", return_value="sha256:" + "d" * 64):
                 PUB.publish(state, artifact, SYNTHETIC_SHA)
             result = json.loads(artifact.read_text())

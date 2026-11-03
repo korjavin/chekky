@@ -2,6 +2,7 @@
 """Narrow off-host publisher. No runtime configuration or production access."""
 import argparse
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
@@ -9,6 +10,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 
 IMAGE = "ghcr.io/korjavin/chekky"
@@ -94,6 +96,21 @@ def image_config(ref, env=None):
     return json.loads(run(["docker", "image", "inspect", ref], env=env))[0]
 
 
+def exported_config_digest(ref, sha, env=None):
+    # .Id is a manifest ID on Docker's containerd store, a config ID on classic
+    # stores. Hash Docker's exported config bytes instead of assuming either.
+    raw = run(["docker", "image", "save", ref], env=env)
+    with tarfile.open(fileobj=io.BytesIO(raw)) as archive:
+        manifests = json.load(archive.extractfile("manifest.json"))
+        require(len(manifests) == 1, "expected one exported image")
+        config_bytes = archive.extractfile(manifests[0]["Config"]).read()
+    config_id = "sha256:" + hashlib.sha256(config_bytes).hexdigest()
+    config = json.loads(config_bytes)
+    inspect_config({"Os": config["os"], "Architecture": config["architecture"],
+                    "Config": config["config"], "Id": config_id}, sha)
+    return config_id
+
+
 def build(source, state, sha):
     source = source.resolve()
     require(git(source, "rev-parse", "HEAD") == sha, "checkout differs from validated SHA")
@@ -111,7 +128,8 @@ def build(source, state, sha):
     run(["docker", "build", "--platform", PLATFORM, "--pull", "--provenance=false", "--sbom=false",
          "--label", REVISION + "=" + sha, "--label", SOURCE + "=" + REPOSITORY,
          "--tag", tag, str(source)])
-    config_id = inspect_config(image_config(tag), sha)
+    inspect_config(image_config(tag), sha)
+    config_id = exported_config_digest(tag, sha)
     require(not git(source, "status", "--porcelain", "--untracked-files=all"), "build modified source")
     evidence = {
         "schema_version": 1, "source_sha": sha, "image": IMAGE, "tag": tag,
@@ -148,7 +166,8 @@ def remote(evidence, env=None, expected_digest=None):
     require(manifest_digest(pinned, config_id) == remote_digest, "remote digest changed")
     run(["docker", "pull", "--platform", PLATFORM, immutable], env=env)
     config = image_config(immutable, env)
-    require(inspect_config(config, sha) == config_id, "pulled config digest mismatch")
+    inspect_config(config, sha)
+    require(exported_config_digest(immutable, sha, env) == config_id, "pulled config digest mismatch")
     require(immutable in config.get("RepoDigests", []), "pulled image lacks expected registry digest")
     return remote_digest
 
@@ -179,7 +198,8 @@ def publish(state, output, sha):
             os.environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch", "publisher must run from dispatched main")
     evidence = json.loads(state.read_text())
     require(evidence["source_sha"] == sha and evidence["tag"] == IMAGE + ":" + sha, "build/source binding mismatch")
-    require(inspect_config(image_config(evidence["tag"]), sha) == evidence["config_digest"], "local image changed")
+    inspect_config(image_config(evidence["tag"]), sha)
+    require(exported_config_digest(evidence["tag"], sha) == evidence["config_digest"], "local image changed")
     workflow_sha = source_sha(os.environ["GITHUB_SHA"])
     run_id, attempt = os.environ["GITHUB_RUN_ID"], os.environ["GITHUB_RUN_ATTEMPT"]
     require(run_id.isdecimal() and attempt.isdecimal(), "invalid workflow run identity")
@@ -244,7 +264,7 @@ def main():
 if __name__ == "__main__":
     try:
         main()
-    except (ValueError, KeyError, OSError, IndexError, TypeError):
+    except (ValueError, KeyError, OSError, IndexError, TypeError, tarfile.TarError, AttributeError):
         # Known messages are authored above; unexpected data/OS errors stay redacted.
         error = sys.exc_info()[1]
         print("Publication failed: " + (str(error) if type(error) is ValueError and not isinstance(error, json.JSONDecodeError)
