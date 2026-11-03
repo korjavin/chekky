@@ -1,12 +1,15 @@
 # Versioned Haiku contracts
 
-The current launch operation is **haiku-receipt-v1**, documented below. It reads
-headers and items together without Clairic. The following **haiku-items-v1**
+The current receipt operation reads headers and items together without Clairic:
+**haiku-receipt-v1** for photos and **haiku-pdf-receipt-v1** for native PDFs.
+The following **haiku-items-v1**
 section and its measurements describe the historical ck-00h.12 item-only
 operation; that entrypoint, schema, synthetic capture and evidence are preserved.
-The opt-in native PDF adapter/storage contract is documented separately in
-[native-pdf-contract.md](native-pdf-contract.md); PDF runtime integration and
-rollout remain with their successor beads.
+The native PDF adapter/storage contract is documented separately in
+[native-pdf-contract.md](native-pdf-contract.md). ck-00h.22 selects the PDF pipeline
+from stored `application/pdf` metadata consistently in reconcile, claim and
+output, including one-time saved-deferred-PDF backfill. Actual production rollout
+and live upgrade evidence remain outstanding in ck-00h.24.
 
 ## Historical item-only contract
 
@@ -242,7 +245,7 @@ only the adapter, bounded measurement runner, synthetic tests and this contract.
 `merchant`, `date`, exact decimal string `total`, `currency`, and ordered `rows`.
 In photo mode, prompt and schema versions are both `haiku-receipt-v1`; taxonomy
 remains `categories-v1`. `Client.Extract` retains the historical item-only operation.
-The opt-in PDF branch uses `haiku-pdf-receipt-v1` prompt/schema versions and
+The runtime-selected PDF branch uses `haiku-pdf-receipt-v1` prompt/schema versions and
 `original-pdf-as-is-v1` input, as described in the
 [native PDF contract](native-pdf-contract.md).
 The shared transport retains direct destination/no environment proxies, redirect
@@ -305,7 +308,8 @@ prompt/schema and `original-as-is-v1` input with exactly one evidence image whos
 actual SHA-256 equals the stored source. Unsupported photo-mode originals retain
 their actual byte hash without inference.
 
-The separate opt-in `extraction.OriginalPDFReceiptInput` verifies the same stored
+For stored `application/pdf` sources, ck-00h.22 selects the separate
+`extraction.OriginalPDFReceiptInput`, which verifies the same stored
 original/hash/size/reference date and supplies one whole original PDF through
 `Input.Document`. PDF persistence accepts only the matching
 `haiku-pdf-receipt-v1` prompt/schema and `original-pdf-as-is-v1` input, with
@@ -314,9 +318,10 @@ image coverage. Local byte-bound rejections retain document hash/size with
 `WholeOriginalIncluded=false` and no raw request. Both dispatches require the
 adapter's unchanged write seal, including failures/rejections; undefined or
 mixed contract versions are rejected. See the
-[native PDF contract](native-pdf-contract.md) for the exported successor interface.
+[native PDF contract](native-pdf-contract.md) for the exported PDF interface.
 
-The .7 photo call order is (PDF runtime selection belongs to .22):
+The photo call order is below; the ck-00h.22 source policy selects the PDF
+constructor and distinct PDF pipeline version for stored `application/pdf`:
 
 1. Load/verify saved source bytes; build `OriginalReceiptInput`.
 2. `Store.BeginReceiptAttempt(ctx, sourceID, attemptKey)` reserves a source-bound
@@ -421,8 +426,13 @@ Executable attribution passed `verified_go_run_checkout` on the clean committed
 tree using the actual Go parent gate; private evidence retains build metadata,
 executable hash, manifest/source hashes, raw request/response and result hashes.
 
-The photo operation and live evidence above do not establish PDF runtime or live
-item extraction. The opt-in PDF adapter/storage evidence is documented in
-[native-pdf-contract.md](native-pdf-contract.md). PDF runtime/backfill (.22),
-rollout (.24), replay, tuning/quality experiments, worker/jobs/notifications,
-runtime config, deployment and R2 remain with their owning beads.
+The photo live evidence above does not establish live PDF item extraction. The
+native PDF adapter/storage evidence is documented in
+[native-pdf-contract.md](native-pdf-contract.md): its single synthetic smoke proved
+headers only, with two null-name candidates quarantined and zero accepted rows.
+ck-00h.22 implements source-aware PDF scheduling, saved-deferred backfill and
+native-result output; it is code/offline integration only. Actual production
+rollout and saved-real-PDF/R2/restart evidence remain outstanding in ck-00h.24.
+The separate ck-00h.15 transient-retry evidence gap is not waived by this work.
+Replay, tuning/quality experiments and other deployment qualifications retain
+their own scope.

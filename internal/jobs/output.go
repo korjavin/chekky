@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/korjavin/chekky/internal/contracts"
+	"github.com/korjavin/chekky/internal/extraction/haiku"
 	"github.com/korjavin/chekky/internal/notifications"
 	"github.com/korjavin/chekky/internal/storage"
 	"github.com/korjavin/chekky/internal/telegram"
@@ -23,6 +24,7 @@ type intentPayload struct {
 	Action     notifications.Action
 	AlbumState string  `json:",omitempty"`
 	After      []int64 `json:",omitempty"`
+	PDFUpgrade string  `json:",omitempty"`
 }
 type planned struct {
 	payload    intentPayload
@@ -36,12 +38,44 @@ func identity(v any) string {
 	h := sha256.Sum256(b)
 	return hex.EncodeToString(h[:])
 }
-func stable(p intentPayload) string { return "output-v1:" + identity(p) }
-func sourceID(id int64) string      { return strconv.FormatInt(id, 10) }
+func stable(p intentPayload) string {
+	if p.PDFUpgrade != "" && p.Action.Kind == notifications.Reply {
+		return "output-pdf-v1:" + p.PDFUpgrade
+	}
+	return "output-v1:" + identity(p)
+}
+func sourceID(id int64) string { return strconv.FormatInt(id, 10) }
+
+func pdfUpgrade(s contracts.Source) string {
+	if !policyFor(s).pdf || s.SHA256 == nil {
+		return ""
+	}
+	return identity([]string{sourceID(s.ID), *s.SHA256, PDFExtractionVersion})
+}
+
+func pdfRejection(reason haiku.PDFRejectionReason) notifications.PDFRejection {
+	switch reason {
+	case haiku.PDFRejectRequestSize:
+		return notifications.PDFRequestSize
+	case haiku.PDFRejectPageLimit:
+		return notifications.PDFPageLimit
+	case haiku.PDFRejectContextLimit:
+		return notifications.PDFContextLimit
+	case haiku.PDFRejectInvalidDocument:
+		return notifications.PDFInvalidDocument
+	case haiku.PDFRejectEncryptedDocument:
+		return notifications.PDFEncryptedDocument
+	}
+	return ""
+}
 
 func (r *Runtime) snapshots(ctx context.Context, w storage.SourceWorkSnapshot, entry storage.InboxEntry) (notifications.SourceSnapshot, notifications.ResultSnapshot, *int64, string, error) {
 	s := w.Source
+	policy := policyFor(s)
 	si := notifications.SourceInput{ID: sourceID(s.ID), ChatID: s.Key.ChatID, MessageID: s.Key.MessageID, ChatType: entry.ChatType, Kind: notifications.Photo, Capture: notifications.CapturePending}
+	if policy.pdf {
+		si.Kind = notifications.PDF
+	}
 	if s.MediaGroupID != nil {
 		si.AlbumID = *s.MediaGroupID
 	}
@@ -52,7 +86,7 @@ func (r *Runtime) snapshots(ctx context.Context, w storage.SourceWorkSnapshot, e
 	var resultID *int64
 	var evidence string
 	for _, j := range w.Jobs {
-		if j.Kind != storage.ExtractionJob || j.Version != ExtractionVersion {
+		if j.Kind != storage.ExtractionJob || j.Version != policy.version() {
 			continue
 		}
 		record, err := r.Store.JobReceiptResult(ctx, j.ID)
@@ -63,7 +97,7 @@ func (r *Runtime) snapshots(ctx context.Context, w storage.SourceWorkSnapshot, e
 			break
 		}
 		evidence = sourceID(record.Attempt.ID) + ":" + record.Result.Status
-		if j.State != storage.JobDone || j.ResultAttemptID == nil || *j.ResultAttemptID != record.Attempt.ID {
+		if j.State != storage.JobDone || j.ResultAttemptID == nil || *j.ResultAttemptID != record.Attempt.ID || !policy.matches(s, j, record.Result) || !policy.terminal(record.Result) {
 			ri.State = notifications.ResultOperator
 			break
 		}
@@ -81,15 +115,37 @@ func (r *Runtime) snapshots(ctx context.Context, w storage.SourceWorkSnapshot, e
 		case "empty":
 			ri.State = notifications.ResultEmpty
 		case "unsupported":
-			si.Kind = notifications.Unsupported
-			if s.MIMEType != nil && *s.MIMEType == "application/pdf" {
-				si.Kind = notifications.PDF
+			if policy.pdf {
+				ri.State = notifications.ResultPDFRejected
+				ri.PDFRejection = pdfRejection(record.Result.PDFRejection.Reason)
+			} else {
+				si.Kind = notifications.Unsupported
 			}
 		default:
 			ri.State = notifications.ResultOperator
 		}
 		evidence += ":done"
 		break
+	}
+	if policy.pdf && s.MediaGroupID != nil && *s.MediaGroupID != "" && !notifications.HasUsefulData(notifications.NewSourceSnapshot(si), notifications.NewResultSnapshot(ri)) {
+		// Preserve the old album acknowledgment identity while the upgrade is
+		// pending or has no useful data. This is NOT recognition result selection:
+		// resultID/ri.ID/fields above stay bound solely to the native job. The old
+		// deferred reply remains obsolete, including on operator failure/empty.
+		for _, j := range w.Jobs {
+			if j.Kind != storage.ExtractionJob || j.Version != ExtractionVersion || j.State != storage.JobDone || j.ResultAttemptID == nil {
+				continue
+			}
+			old, err := r.Store.JobReceiptResult(ctx, j.ID)
+			if err != nil {
+				return notifications.SourceSnapshot{}, notifications.ResultSnapshot{}, nil, "", err
+			}
+			if old != nil && old.Attempt.ID == *j.ResultAttemptID && (extractionPolicy{}).matches(s, j, old.Result) && old.Result.Status == "unsupported" && old.Result.Failure != nil && !old.Result.Failure.Retryable && old.Result.Headers == (haiku.ReceiptHeaders{}) && len(old.Result.Rows) == 0 {
+				ri.PDFDeferredID = sourceID(old.Attempt.ID)
+				evidence = ri.PDFDeferredID + ":unsupported:done"
+			}
+			break
+		}
 	}
 	return notifications.NewSourceSnapshot(si), notifications.NewResultSnapshot(ri), resultID, evidence, nil
 }
@@ -141,10 +197,25 @@ func (r *Runtime) ensure(ctx context.Context, p planned) (storage.Notification, 
 		return storage.Notification{}, ErrRuntime
 	}
 	a := p.payload.Action
+	// A PDF upgrade is one semantic outcome chain. Keep its first immutable
+	// payload and attempt budget even if a later formatter proposes new words.
+	// The unique stable key also arbitrates concurrent planners without a reset.
+	if p.payload.PDFUpgrade != "" {
+		if a.Kind != notifications.Reply || p.resultID == nil {
+			return storage.Notification{}, ErrRuntime
+		}
+		old, err := r.Store.NotificationByKey(ctx, stable(p.payload))
+		if err != nil {
+			return storage.Notification{}, err
+		}
+		if old != nil {
+			return pdfOutcome(*old, p)
+		}
+	}
 	// Spend/currency wording changed without changing extraction/result versions.
 	// Honor any old text attempt (sent, ambiguous, failed or interrupted) before
 	// creating a new content identity. Never rewrite its payload or reset it.
-	if a.Kind == notifications.Reply {
+	if a.Kind == notifications.Reply && p.payload.PDFUpgrade == "" {
 		for _, previous := range p.historical {
 			legacy := p.payload
 			legacy.Action = previous
@@ -165,7 +236,35 @@ func (r *Runtime) ensure(ctx context.Context, p planned) (storage.Notification, 
 	if a.Kind == notifications.Reply {
 		kind = storage.TextNotification
 	}
-	return r.Store.EnsureNotification(ctx, storage.NotificationIntent{StableKey: stable(p.payload), SourceID: p.sourceID, ResultAttemptID: p.resultID, ChatID: a.ChatID, MessageID: a.MessageID, Kind: kind, Payload: body})
+	n, err := r.Store.EnsureNotification(ctx, storage.NotificationIntent{StableKey: stable(p.payload), SourceID: p.sourceID, ResultAttemptID: p.resultID, ChatID: a.ChatID, MessageID: a.MessageID, Kind: kind, Payload: body})
+	if errors.Is(err, storage.ErrNotificationConflict) && p.payload.PDFUpgrade != "" {
+		old, lookupErr := r.Store.NotificationByKey(ctx, stable(p.payload))
+		if lookupErr != nil {
+			return storage.Notification{}, lookupErr
+		}
+		if old != nil {
+			return pdfOutcome(*old, p)
+		}
+	}
+	return n, err
+}
+
+func pdfOutcome(n storage.Notification, p planned) (storage.Notification, error) {
+	var saved intentPayload
+	a := p.payload.Action
+	if json.Unmarshal(n.Intent.Payload, &saved) != nil || !saved.Action.Valid() || saved.PDFUpgrade != p.payload.PDFUpgrade || stable(saved) != n.Intent.StableKey || saved.AlbumState != "" || len(saved.After) != 0 {
+		return storage.Notification{}, storage.ErrNotificationConflict
+	}
+	if n.Intent.CaptureFailure != "" || n.Intent.Kind != storage.TextNotification || n.Intent.SourceID != p.sourceID || n.Intent.ChatID != a.ChatID || n.Intent.MessageID != a.MessageID || n.Intent.ResultAttemptID == nil || p.resultID == nil || *n.Intent.ResultAttemptID != *p.resultID {
+		return storage.Notification{}, storage.ErrNotificationConflict
+	}
+	// Only formatter text/its content digest may differ. The source, exact
+	// result, target and action kind remain the first chain's immutable binding.
+	saved.Action.Text, saved.Action.ID = a.Text, a.ID
+	if saved.Action != a {
+		return storage.Notification{}, storage.ErrNotificationConflict
+	}
+	return n, nil
 }
 
 // desired reads all known album members (including pending/failed captures).
@@ -188,6 +287,13 @@ func (r *Runtime) desired(ctx context.Context) (map[string]planned, error) {
 	out := make(map[string]planned)
 	seen := make(map[string]bool)
 	add := func(p planned) error {
+		if p.payload.Action.Kind == notifications.Reply {
+			s, err := r.Store.Source(ctx, p.sourceID)
+			if err != nil {
+				return err
+			}
+			p.payload.PDFUpgrade = pdfUpgrade(s)
+		}
 		n, err := r.ensure(ctx, p)
 		if err != nil {
 			return err
@@ -288,7 +394,7 @@ func (r *Runtime) desired(ctx context.Context) (map[string]planned, error) {
 					if target.Source.Key.MessageID != a.MessageID || target.Source.Status != "stored" {
 						continue
 					}
-					if err := add(planned{payload: intentPayload{a, state, after}, sourceID: target.Source.ID}); err != nil {
+					if err := add(planned{payload: intentPayload{Action: a, AlbumState: state, After: after}, sourceID: target.Source.ID}); err != nil {
 						return nil, err
 					}
 				}
@@ -473,6 +579,9 @@ func (r *Runtime) currentIntent(ctx context.Context, p intentPayload, s contract
 		return false, err
 	}
 	for _, a := range notifications.Plan(ss, rs, nil) {
+		if p.PDFUpgrade != "" && p.PDFUpgrade == pdfUpgrade(s) && a.Kind == notifications.Reply && a.SourceID == p.Action.SourceID && a.ResultID == p.Action.ResultID && a.ChatID == p.Action.ChatID && a.MessageID == p.Action.MessageID {
+			return true, nil
+		}
 		if a.ID == p.Action.ID {
 			return true, nil
 		}

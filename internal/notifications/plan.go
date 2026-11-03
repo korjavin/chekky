@@ -113,6 +113,15 @@ func resultIdentity(s SourceSnapshot, r ResultSnapshot) string {
 	return ""
 }
 
+// A saved-PDF upgrade does not acknowledge storage again merely because its
+// selected recognition job changed. This identity is never used for replies.
+func albumResultIdentity(s SourceSnapshot, r ResultSnapshot) string {
+	if s.data.Kind == PDF && r.sourceID == s.data.ID && r.pdfDeferredID != "" && !useful(s, r) {
+		return r.pdfDeferredID
+	}
+	return resultIdentity(s, r)
+}
+
 func desiredReaction(s SourceSnapshot, r ResultSnapshot) string {
 	if s.data.Capture != Captured {
 		return ""
@@ -176,7 +185,7 @@ func albumReaction(source SourceSnapshot, result ResultSnapshot, album *AlbumSna
 			Capture         CaptureState
 			Result          string
 			Useful, Deleted bool
-		}{s.ID, s.MessageID, s.Capture, resultIdentity(m.Source, m.Result), u, m.Deleted}))
+		}{s.ID, s.MessageID, s.Capture, albumResultIdentity(m.Source, m.Result), u, m.Deleted}))
 	}
 	if !found || target.data.ID == "" {
 		return SourceSnapshot{}, "", "", false
@@ -222,7 +231,7 @@ func acceptedRows(r ResultSnapshot) (int, string) {
 }
 
 func acceptedResult(s SourceSnapshot, r ResultSnapshot) bool {
-	return s.data.Capture == Captured && s.data.Kind == Photo && resultIdentity(s, r) != "" && (r.state == ResultAccepted || r.state == ResultPartial || r.state == ResultEmpty)
+	return s.data.Capture == Captured && (s.data.Kind == Photo || s.data.Kind == PDF) && resultIdentity(s, r) != "" && (r.state == ResultAccepted || r.state == ResultPartial || r.state == ResultEmpty)
 }
 
 func useful(s SourceSnapshot, r ResultSnapshot) bool {
@@ -230,8 +239,12 @@ func useful(s SourceSnapshot, r ResultSnapshot) bool {
 		return false
 	}
 	n, _ := acceptedRows(r)
-	return n > 0 || exactDecimal.MatchString(r.total) || cleanMerchant(r.merchant) != "" || validDate(r.date) || currencyCode.MatchString(r.currency)
+	return n > 0 || exactDecimal.MatchString(r.total) || cleanMerchant(r.merchant) != "" || validDate(r.date) || s.data.Kind == Photo && currencyCode.MatchString(r.currency)
 }
+
+// HasUsefulData exposes the planner's accepted, visible-data policy so runtime
+// album state and reaction identity use the same definition of useful output.
+func HasUsefulData(s SourceSnapshot, r ResultSnapshot) bool { return useful(s, r) }
 
 func validDate(s string) bool { _, err := time.Parse("2006-01-02", s); return err == nil }
 
@@ -252,7 +265,7 @@ const (
 // callers must never send them or reopen their attempt budgets.
 func HistoricalReplies(s SourceSnapshot, r ResultSnapshot) []Action {
 	var actions []Action
-	if !validSource(s) {
+	if !validSource(s) || s.data.Kind == PDF {
 		return nil
 	}
 	for _, format := range []replyFormat{signedCurrency, signedUnknown} {
@@ -275,7 +288,20 @@ func receiptReplyText(s SourceSnapshot, r ResultSnapshot, format replyFormat) st
 		return ""
 	}
 	if s.data.Kind == PDF {
-		return "PDF сохранён. Распознавание PDF пока не поддерживается. Можно прислать фото чека."
+		if resultIdentity(s, r) != "" && r.state == ResultPDFRejected && len(r.rows) == 0 && r.merchant == "" && r.date == "" && r.total == "" && r.currency == "" {
+			switch r.pdfRejection {
+			case PDFRequestSize:
+				return "PDF сохранён, но слишком большой для распознавания. Пришлите фото чека."
+			case PDFPageLimit:
+				return "PDF сохранён, но в нём слишком много страниц для распознавания. Пришлите фото чека."
+			case PDFContextLimit:
+				return "PDF сохранён, но содержит слишком много данных для распознавания. Пришлите фото чека."
+			case PDFInvalidDocument:
+				return "PDF сохранён, но его не удалось открыть для распознавания. Пришлите фото чека."
+			case PDFEncryptedDocument:
+				return "PDF сохранён, но защищён шифрованием. Пришлите PDF без защиты или фото чека."
+			}
+		}
 	}
 	if s.data.Kind == Unsupported {
 		return "Файл сохранён. Распознавание этого формата пока не поддерживается. Можно прислать фото чека."
@@ -288,6 +314,9 @@ func receiptReplyText(s SourceSnapshot, r ResultSnapshot, format replyFormat) st
 		// carries useful or rejected/unnamed candidate data.
 		if len(r.rows) != 0 || r.merchant != "" || r.date != "" || r.total != "" || r.currency != "" {
 			return ""
+		}
+		if s.data.Kind == PDF {
+			return "PDF сохранён, но прочитать данные чека не удалось. Пришлите фото чека."
 		}
 		return "Не удалось прочитать данные чека. Пришлите, пожалуйста, более чёткое фото."
 	}

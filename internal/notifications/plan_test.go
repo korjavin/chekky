@@ -74,7 +74,7 @@ func TestReceiptPolicies(t *testing.T) {
 			r.Rows = []RowInput{named("groceries")}
 		}, quiet: true, emoji: StoredEmoji},
 		{name: "pending result", changeResult: func(r *ResultInput) { r.State = ResultPending }, quiet: true, emoji: StoredEmoji},
-		{name: "saved PDF", changeSource: func(s *SourceInput) { s.Kind = PDF }, contains: []string{"PDF сохранён", "пока не поддерживается"}, excludes: []string{"сумма", "прочитать"}, emoji: StoredEmoji},
+		{name: "saved PDF pending", changeSource: func(s *SourceInput) { s.Kind = PDF }, emoji: StoredEmoji, quiet: true},
 		{name: "saved unsupported", changeSource: func(s *SourceInput) { s.Kind = Unsupported }, contains: []string{"Файл сохранён", "пока не поддерживается"}, emoji: StoredEmoji},
 		{name: "oversize", changeSource: func(s *SourceInput) { s.Capture = CaptureOversize }, contains: []string{"не сохранён", "меньшего размера"}},
 		{name: "capture failed", changeSource: func(s *SourceInput) { s.Capture = CaptureFailed }, contains: []string{"Не удалось сохранить", "ещё раз"}},

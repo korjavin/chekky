@@ -1,7 +1,10 @@
 # Native original PDF receipt contract
 
-Adapter/storage interface for ck-00h.22. The PDF path is opt-in; the current
-photo runtime, jobs and output selection are unchanged by ck-00h.5.
+Native PDF adapter/storage interface and ck-00h.22 runtime integration. The
+runtime selects this pipeline from stored `application/pdf` metadata; no operator
+opt-in is required. Photo pipeline versions, jobs and output identities remain
+unchanged. This is code/offline integration; actual production rollout and live
+upgrade evidence remain outstanding in ck-00h.24.
 
 `Client.ExtractReceipt(ctx, haiku.Input)`, `haiku.ReceiptResult` and
 `Store.FinishReceiptAttempt` keep their signatures. Construct PDF input with
@@ -20,8 +23,16 @@ The exported versions are:
 | `haiku.PDFOriginalInputVersion` | `original-pdf-as-is-v1` |
 | `extraction.PDFOriginalInputVersion` | alias of the Haiku input version |
 
-.22 must choose source-specific pipeline/job versions consistently in
-reconcile, claim and output. Selecting the photo constructor still returns the
+ck-00h.22 chooses source-specific pipeline/job versions consistently in
+reconcile, claim and output. Stored `application/pdf` sources use
+`haiku-pdf-receipt-v1.original-pdf-as-is-v1.categories-v1`; photos retain
+`haiku-receipt-v1.original-as-is-v1.categories-v1`. Authorized saved PDFs,
+including old DONE unsupported PDFs, receive one new version-keyed extraction
+job through normal durable enqueue. Historical jobs/results/attempt budgets and
+completed archive work remain unchanged. A durable semantic PDF-upgrade identity
+permits one native recognition outcome after the old deferred notice without
+resetting text-send budgets or blindly resending ambiguous attempts.
+Selecting the photo constructor still returns the
 historical unsupported-photo result for PDF bytes; it does not enable PDFs.
 `OriginalReceiptInput`, its versions, the historical item probe, and the photo
 prompt/schema/request remain unchanged.
@@ -140,5 +151,9 @@ Response SHA256:
 `testdata/pdffixture` creates synthetic text and image-only multipage PDFs for
 offline byte-binding tests. `testdata/pdfsmoke` is an explicit one-call runner,
 not part of tests or runtime. Re-running it needs separate authorization; this
-bead's one authorized call has already been used. No live Telegram, backfill,
-production or numeric quality gate is part of this adapter/storage contract.
+adapter bead's one authorized call has already been used. That smoke performed
+no live Telegram, saved-document backfill or production rollout. The ck-00h.22
+runtime/backfill implementation and offline upgrade tests do not establish
+production completion; ck-00h.24 owns actual rollout and saved-real-PDF/R2/restart
+evidence. The ck-00h.15 transient-retry evidence gap remains separate. No numeric
+quality gate or additional live call is introduced here.

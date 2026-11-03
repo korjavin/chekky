@@ -26,6 +26,59 @@ import (
 // taxonomy. Changing this pipeline requires a new explicit version.
 const ExtractionVersion = "haiku-receipt-v1.original-as-is-v1.categories-v1"
 
+// PDFExtractionVersion changes only document work. Photos retain their released
+// version, attempts and output identities.
+const PDFExtractionVersion = haiku.PDFReceiptSchemaVersion + "." + extraction.PDFOriginalInputVersion + "." + haiku.TaxonomyVersion
+
+type extractionPolicy struct{ pdf bool }
+
+func policyFor(s contracts.Source) extractionPolicy {
+	return extractionPolicy{pdf: s.MIMEType != nil && *s.MIMEType == "application/pdf"}
+}
+func (p extractionPolicy) version() string {
+	if p.pdf {
+		return PDFExtractionVersion
+	}
+	return ExtractionVersion
+}
+func (p extractionPolicy) input(s contracts.Source, b []byte) (haiku.Input, error) {
+	if p.pdf {
+		return extraction.OriginalPDFReceiptInput(s, b)
+	}
+	return extraction.OriginalReceiptInput(s, b)
+}
+
+// matches supplements the exact-job attempt binding with the selected source's
+// known adapter contract. A photo result on a PDF job is never PDF evidence.
+func (p extractionPolicy) matches(s contracts.Source, j storage.Job, result haiku.ReceiptResult) bool {
+	v := result.Provenance
+	reference, err := extraction.ReferenceDate(s.ReceivedAt)
+	if err != nil || s.SHA256 == nil || j.SourceID != s.ID || j.SourceSHA256 != *s.SHA256 || j.Version != p.version() || v.SourceSHA256 != *s.SHA256 || v.ReferenceDate != reference || v.TaxonomyVersion != haiku.TaxonomyVersion {
+		return false
+	}
+	if p.pdf {
+		return v.PromptVersion == haiku.PDFReceiptPromptVersion && v.SchemaVersion == haiku.PDFReceiptSchemaVersion && v.PreprocessorVersion == extraction.PDFOriginalInputVersion && v.Document != nil && s.ByteSize != nil && v.Document.SHA256 == *s.SHA256 && v.Document.ByteSize == *s.ByteSize && len(v.Images) == 0 && v.Coverage == (haiku.Coverage{})
+	}
+	return v.PromptVersion == haiku.ReceiptPromptVersion && v.SchemaVersion == haiku.ReceiptSchemaVersion && v.PreprocessorVersion == extraction.OriginalPreprocessorVersion && v.Document == nil && result.PDFRejection == nil && len(v.Images) == 1 && v.Images[0].SHA256 == *s.SHA256
+}
+
+func (p extractionPolicy) eligible(s contracts.Source, j storage.Job) bool {
+	return s.Status == "stored" && s.SHA256 != nil && j.SourceID == s.ID && j.SourceSHA256 == *s.SHA256 && j.Version == p.version()
+}
+
+func (p extractionPolicy) rejection(result haiku.ReceiptResult) bool {
+	return p.pdf && result.Status == "unsupported" && result.Failure != nil && !result.Failure.Retryable && !result.Useful() && result.Headers == (haiku.ReceiptHeaders{}) && len(result.Rows) == 0 && result.PDFRejection != nil && pdfRejection(result.PDFRejection.Reason) != ""
+}
+func (p extractionPolicy) terminal(result haiku.ReceiptResult) bool {
+	if p.pdf && result.Status == "unsupported" {
+		return p.rejection(result)
+	}
+	if p.pdf && (result.Failure != nil || !result.StructuralValid || result.Provenance.Document == nil || !result.Provenance.Document.WholeOriginalIncluded) {
+		return false
+	}
+	return terminal(result)
+}
+
 const (
 	claimLease       = 3 * time.Minute
 	operationTimeout = 100 * time.Second // includes the entire R2 PUT + GET
@@ -78,25 +131,16 @@ func (r *Runtime) authorized(s contracts.Source) bool {
 	return r.Gate != nil && s.Key.ChatID < 0 && r.Gate.Allows(s.Key.ChatID)
 }
 
-// Reconcile repairs the source-commit-before-enqueue gap. The broad child API
-// is safe only when every stored source is authorized; otherwise filter first.
+// Reconcile repairs the source-commit-before-enqueue gap and upgrades saved PDFs
+// through normal version-keyed enqueue. Archive identity is independent.
 func (r *Runtime) Reconcile(ctx context.Context) error {
 	sources, err := r.Store.Sources(ctx)
 	if err != nil {
 		return err
 	}
-	all := true
-	for _, s := range sources {
-		if s.Status == "stored" && !r.authorized(s) {
-			all = false
-		}
-	}
-	if all {
-		return r.Store.ReconcileSavedSources(ctx, ExtractionVersion)
-	}
 	for _, s := range sources {
 		if s.Status == "stored" && r.authorized(s) {
-			if err := r.Store.EnsureSourceWork(ctx, s.ID, ExtractionVersion); err != nil {
+			if err := r.Store.EnsureSourceWork(ctx, s.ID, policyFor(s).version()); err != nil {
 				return err
 			}
 		}
@@ -213,7 +257,7 @@ func (r *Runtime) WorkOne(ctx context.Context, kind storage.JobKind) error {
 	if !r.authorized(s) {
 		return r.park(ctx, *c, storage.ReasonScopeRevoked)
 	}
-	if kind == storage.ExtractionJob && c.Job.Version != ExtractionVersion || kind == storage.ArchiveJob && c.Job.Version != storage.ArchiveVersion {
+	if kind == storage.ExtractionJob && !policyFor(s).eligible(s, c.Job) || kind == storage.ArchiveJob && c.Job.Version != storage.ArchiveVersion {
 		return r.park(ctx, *c, storage.ReasonConfig)
 	}
 	op, cancel := context.WithTimeout(ctx, operationTimeout)
@@ -253,6 +297,7 @@ func terminal(result haiku.ReceiptResult) bool {
 	return result.Status == "useful" && result.Useful() || result.Status == "empty" || result.Status == "unsupported"
 }
 func (r *Runtime) extract(op, parent context.Context, c storage.Claim, s contracts.Source) error {
+	policy := policyFor(s)
 	prior, err := r.Store.JobReceiptResult(op, c.Job.ID)
 	if err != nil {
 		if errors.Is(err, storage.ErrWorkEvidence) {
@@ -261,7 +306,10 @@ func (r *Runtime) extract(op, parent context.Context, c storage.Claim, s contrac
 		return err
 	}
 	if prior != nil {
-		if terminal(prior.Result) {
+		if !policy.matches(s, c.Job, prior.Result) {
+			return r.park(parent, c, storage.ReasonVerificationFailed)
+		}
+		if policy.terminal(prior.Result) {
 			return r.completeExtraction(op, c, prior.Attempt.ID)
 		}
 		if c.Job.Reason != storage.ReasonOperatorRecovery && prior.Result.Failure != nil && !prior.Result.Failure.Retryable {
@@ -275,7 +323,7 @@ func (r *Runtime) extract(op, parent context.Context, c storage.Claim, s contrac
 	if err != nil {
 		return err
 	}
-	input, err := extraction.OriginalReceiptInput(s, b)
+	input, err := policy.input(s, b)
 	if err != nil {
 		return ErrRuntime
 	}
@@ -305,7 +353,10 @@ func (r *Runtime) extract(op, parent context.Context, c storage.Claim, s contrac
 	if parent.Err() != nil {
 		return parent.Err()
 	}
-	if terminal(record.Result) {
+	if !policy.matches(s, c.Job, record.Result) {
+		return r.park(parent, c, storage.ReasonVerificationFailed)
+	}
+	if policy.terminal(record.Result) {
 		return r.completeExtraction(parent, c, record.Attempt.ID)
 	}
 	return r.extractionFailure(parent, c, record.Result)

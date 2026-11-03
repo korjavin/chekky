@@ -439,7 +439,7 @@ func TestCommittedOutcomeMapping(t *testing.T) {
 		{"nonuseful_partial", `{"complete":false,"merchant":null,"date":null,"total":null,"currency":null,"rows":[]}`, 200, false, false, storage.JobRetry},
 		{"provider", `{}`, 503, false, false, storage.JobRetry},
 		{"auth", `{}`, 401, false, false, storage.JobParked},
-		{"pdf", `{}`, 200, true, true, storage.JobDone},
+		{"pdf", `{"complete":false,"merchant":"Synthetic","date":null,"total":null,"currency":null,"rows":[]}`, 200, true, true, storage.JobDone},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := setup(t)
@@ -449,6 +449,7 @@ func TestCommittedOutcomeMapping(t *testing.T) {
 			var s contracts.Source
 			if tc.pdf {
 				data := []byte("%PDF-1.7 synthetic unsupported")
+				h.data = data
 				s = h.capture(h.accept(1, "", data, "application/pdf"), data)
 			} else if tc.name == "image_document" {
 				s = h.capture(h.accept(1, "", h.data, "image/jpeg"), h.data)
@@ -463,8 +464,8 @@ func TestCommittedOutcomeMapping(t *testing.T) {
 			if (len(texts) == 1) != tc.wantText || h.job(s, storage.ExtractionJob).State != tc.wantState || h.job(s, storage.ArchiveJob).State != storage.JobDone {
 				t.Fatal("wrong committed outcome mapping")
 			}
-			if tc.pdf && h.providerCalls.Load() != 0 {
-				t.Fatal("PDF sent to model")
+			if tc.pdf && h.providerCalls.Load() != 1 {
+				t.Fatal("PDF not sent to native pipeline")
 			}
 		})
 	}

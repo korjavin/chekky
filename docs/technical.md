@@ -235,8 +235,8 @@ Previously attempted signed replies in both pre-EUR and EUR/defaulted formats
 budgets/evidence. Never-attempted pending replies may send current wording once.
 
 Named-row counts describe accepted rows read, not exhaustive item counts. A valid
-completed empty result asks to resend. Provider/auth/quota/refusal/truncation
-failures stay operator-only and never blame the photo. Saved PDF and unsupported
+completed empty result asks for a photo. Provider/auth/quota/refusal/truncation
+failures stay operator-only and never blame the original. Unsupported
 image/size/dimension limits get truthful saved-but-unsupported replies without
 discarding originals. No renderer, preprocessing, tiling or alternate provider runs.
 The dedicated group has no non-receipt classifier or silent discard.
@@ -251,6 +251,61 @@ content goes only to Anthropic inference, required Telegram transport and privat
 R2 original archival. Submitter/profile/forward metadata stays in local SQLite.
 
 The extraction pipeline is `haiku-receipt-v1.original-as-is-v1.categories-v1`.
+Stored `application/pdf` metadata selects the distinct
+`haiku-pdf-receipt-v1.original-pdf-as-is-v1.categories-v1` pipeline, composed from
+the exported native-document contract and taxonomy versions. The shared source
+policy selects enqueue version, claim eligibility, original input constructor,
+terminal classification and exact-job output evidence. It does not infer format
+from filenames or parse PDFs. The existing verified bounded original flow feeds
+`OriginalPDFReceiptInput`: `Document` contains all original bytes, `Images` is
+empty and image Coverage is zero. Document hash/size and
+`WholeOriginalIncluded` describe request inclusion, never page understanding.
+See [native PDF contract](native-pdf-contract.md) for evidence and bounds.
+
+Authorized saved PDFs, including historical DONE unsupported jobs, receive one
+new source/hash/kind/version extraction job through normal durable enqueue.
+Historical DONE jobs/results/budgets remain unchanged. Legacy pending/retry PDF
+jobs are claimed and parked for version mismatch before inference; parked jobs
+stay parked and live running leases are left alone until ordinary expiry/reclaim
+and fenced parking. Only the selected native job can produce current output.
+Results remain bound to that exact job and the known source/contract; a photo
+result attached to a native job is an evidence error, never PDF rejection.
+Archive version/key/completion and photo pipeline/jobs/raw/output identities
+remain unchanged. A crash during a provider call may consume an ordinary bounded
+retry; this is not an exactly-once provider execution guarantee.
+
+Useful PDFs retain their PDF kind and share the bounded tentative Russian
+summary, accepted named-row count, categories and currency/spend projections.
+Empty output gets PDF-specific saved-but-unread guidance. Typed PDF input
+guidance requires unsupported + nonretryable Failure + no useful fields + matching
+document provenance + PDFRejection. V1 emits only local request-size rejection;
+page/context/invalid/encrypted enums are reserved. Fixed local dispatch for those
+enums does not detect provider errors. Generic 400/413, auth, configuration,
+network, refusal, truncation and programmer/provenance errors stay operator-only.
+No derived currency or spend creates usefulness.
+
+The saved-PDF upgrade explicitly permits one new quoted recognition outcome
+after a historical deferred notice. `output-pdf-v1` binds source ID, original
+hash and PDF pipeline version, independently of formatter wording and result
+content. The first immutable intent/result binding and its send budget survive
+restart and alternate wording. Old sent/attempted/ambiguous/failed deferred
+records remain history; old pending deferred text is not current while native
+recognition is pending or done. New attempted/ambiguous/failed text never gains a
+second chain or blind resend. This uses the existing unique notification key,
+lookup/ensure APIs and pre-network MarkAttempted journal; no migration or state
+reset is needed. Photo historical-reply suppression remains unchanged.
+For an upgraded PDF with no useful native result, album reaction state retains
+the exact legacy unsupported job's acknowledgment identity. This prevents a new
+clear/stored-reaction cycle during long pending/provider-error phases or an empty
+outcome. This reaction-only identity never selects recognition fields or a reply;
+native useful evidence triggers the normal aggregate recomputation.
+
+ck-00h.22 is code/offline integration only. Production PDF-MVP completion remains
+outstanding in ck-00h.24, which owns exact-image rollout and saved-real-PDF/R2/
+restart evidence. The earlier single synthetic live adapter call proved headers
+only: two null-name candidates quarantined, zero accepted rows. Named-row tests
+here are synthetic local-path evidence, not proof of live item recognition.
+
 Startup and periodic reconciliation repair source-commit-before-enqueue crashes,
 filtering unauthorized sources; actual jobs and output recheck current signed
 group authorization. Revoked jobs park. Each operation has a 100-second outer
