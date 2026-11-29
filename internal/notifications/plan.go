@@ -402,13 +402,12 @@ func itemsReplyText(s SourceSnapshot, r ResultSnapshot) string {
 		}
 		counts[category]++
 	}
+	// Rows whose names show nothing readable (digits, punctuation) still count
+	// in N, but with no name to show the purchases were not read.
+	read := len(names) > 0
 	var sentences []string
-	if n > 0 {
-		items := fmt.Sprintf("Прочитано позиций: %d.", n)
-		if len(names) > 0 {
-			items += " Например: " + strings.Join(names, ", ") + "."
-		}
-		sentences = append(sentences, items)
+	if read {
+		sentences = append(sentences, fmt.Sprintf("Прочитано позиций: %d. Например: %s.", n, strings.Join(names, ", ")))
 		if r.itemsMaybeIncomplete {
 			sentences = append(sentences, "Возможно, видны не все позиции.")
 		}
@@ -446,9 +445,9 @@ func itemsReplyText(s SourceSnapshot, r ResultSnapshot) string {
 		first, size := utf8.DecodeRuneInString(header)
 		sentences = append(sentences, string(unicode.ToUpper(first))+header[size:]+".")
 	}
-	if n == 0 && s.data.Kind == PDF {
+	if !read && s.data.Kind == PDF {
 		sentences = append(sentences, "Пришлите фото чека, чтобы учесть покупки.")
-	} else if n == 0 {
+	} else if !read {
 		sentences = append(sentences, "Пришлите более чёткое фото чека, чтобы учесть покупки.")
 	}
 	return plain(strings.Join(sentences, " "), MaxTextRunes)

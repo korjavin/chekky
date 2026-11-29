@@ -621,7 +621,7 @@ free-text sanitizer, 30 runes each; names without letters are skipped), then
 model did not report complete, then per-category counts (`Категории: продукты 9,
 другое 1.`; other/unknown is `другое`; count descending, then taxonomy order,
 never map order: the text is the notification identity), then amount, merchant
-and date. Without named rows it starts `Названия покупок прочитать не удалось.`
+and date. When no name can be shown (none, or only digits/punctuation) it starts `Названия покупок прочитать не удалось.`
 and ends asking for a clearer photo (PDF: a photo). Counts describe accepted
 rows read, never completeness; no line-total arithmetic is done. The previous
 count/majority-category wording is a frozen historical format: photo receipts

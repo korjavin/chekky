@@ -36,6 +36,13 @@ func TestItemsReplyExactTexts(t *testing.T) {
 			"Прочитано позиций: 1. Например: Milk. Возможно, видны не все позиции. Категории: продукты 1."},
 		{"no warning without named rows", Photo, func(r *ResultInput) { headers(r); r.ItemsMaybeIncomplete = true },
 			"Названия покупок прочитать не удалось. Сумма 33,85 EUR, магазин: Synthetic Shop, дата 2026-11-02. Пришлите более чёткое фото чека, чтобы учесть покупки."},
+		{"no readable name means names not read", Photo, func(r *ResultInput) {
+			headers(r)
+			r.ItemsMaybeIncomplete = true
+			r.Rows = []RowInput{row("123", "groceries"), row("+49 ,", "other")}
+		}, "Названия покупок прочитать не удалось. Сумма 33,85 EUR, магазин: Synthetic Shop, дата 2026-11-02. Пришлите более чёткое фото чека, чтобы учесть покупки."},
+		{"pdf with no readable name", PDF, func(r *ResultInput) { r.Rows = []RowInput{row("4006381333931", "groceries")} },
+			"Названия покупок прочитать не удалось. Пришлите фото чека, чтобы учесть покупки."},
 		{"hostile names skipped or sanitized", Photo, func(r *ResultInput) {
 			r.Rows = []RowInput{row("@admin", "other"), row("https://evil.example/x?#$+", "other"), row("[click](tg://user?id=1) <b>", "other"), row("+49 123 456", "other"), row("`*_`", "other")}
 		}, "Прочитано позиций: 4. Например: admin, https evil example x?, click tg user?id= b. Категории: другое 4."}, // markup-only row has no visible name

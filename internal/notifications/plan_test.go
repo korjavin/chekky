@@ -201,9 +201,9 @@ func TestMerchantAutomaticEntitySyntaxIsRemoved(t *testing.T) {
 	if actions := Plan(NewSourceSnapshot(sourceInput()), NewResultSnapshot(r), nil); textOf(actions) != "" || emojiOf(actions) != StoredEmoji {
 		t.Fatal("phone-only merchant became a useful reply")
 	}
-	// A digits-only accepted name still counts, but is never shown as an example.
+	// A digits-only accepted name is still useful, but no purchase name was read.
 	r.Rows = []RowInput{{Accepted: true, Name: ptr("123"), Category: "other"}}
-	if text := textOf(Plan(NewSourceSnapshot(sourceInput()), NewResultSnapshot(r), nil)); text != "Прочитано позиций: 1. Категории: другое 1." {
+	if text := textOf(Plan(NewSourceSnapshot(sourceInput()), NewResultSnapshot(r), nil)); text != "Названия покупок прочитать не удалось. Пришлите более чёткое фото чека, чтобы учесть покупки." {
 		t.Fatal("merchant policy affected accepted row counting")
 	}
 }
@@ -273,13 +273,13 @@ func TestAcceptedRowVisibilityHasNoDisplayLimit(t *testing.T) {
 		accepted, visible bool
 		example           string
 	}{
-		{"whitespace prefix", strings.Repeat(" ", 80) + "Milk", true, true, " \u041d\u0430\u043f\u0440\u0438\u043c\u0435\u0440: Milk."},
-		{"newline prefix", "\n\t" + strings.Repeat(" ", 80) + "Milk\n", true, true, " \u041d\u0430\u043f\u0440\u0438\u043c\u0435\u0440: Milk."},
-		{"control and bidi prefix", "\x00\x1b\u202e" + strings.Repeat(" ", 80) + "Milk", true, true, " \u041d\u0430\u043f\u0440\u0438\u043c\u0435\u0440: Milk."},
-		{"sanitized delimiter prefix", strings.Repeat("<@>", 80) + "Milk", true, true, " \u041d\u0430\u043f\u0440\u0438\u043c\u0435\u0440: Milk."},
+		{"whitespace prefix", strings.Repeat(" ", 80) + "Milk", true, true, "\u041f\u0440\u043e\u0447\u0438\u0442\u0430\u043d\u043e \u043f\u043e\u0437\u0438\u0446\u0438\u0439: 1. \u041d\u0430\u043f\u0440\u0438\u043c\u0435\u0440: Milk. \u041a\u0430\u0442\u0435\u0433\u043e\u0440\u0438\u0438: \u043f\u0440\u043e\u0434\u0443\u043a\u0442\u044b 1."},
+		{"newline prefix", "\n\t" + strings.Repeat(" ", 80) + "Milk\n", true, true, "\u041f\u0440\u043e\u0447\u0438\u0442\u0430\u043d\u043e \u043f\u043e\u0437\u0438\u0446\u0438\u0439: 1. \u041d\u0430\u043f\u0440\u0438\u043c\u0435\u0440: Milk. \u041a\u0430\u0442\u0435\u0433\u043e\u0440\u0438\u0438: \u043f\u0440\u043e\u0434\u0443\u043a\u0442\u044b 1."},
+		{"control and bidi prefix", "\x00\x1b\u202e" + strings.Repeat(" ", 80) + "Milk", true, true, "\u041f\u0440\u043e\u0447\u0438\u0442\u0430\u043d\u043e \u043f\u043e\u0437\u0438\u0446\u0438\u0439: 1. \u041d\u0430\u043f\u0440\u0438\u043c\u0435\u0440: Milk. \u041a\u0430\u0442\u0435\u0433\u043e\u0440\u0438\u0438: \u043f\u0440\u043e\u0434\u0443\u043a\u0442\u044b 1."},
+		{"sanitized delimiter prefix", strings.Repeat("<@>", 80) + "Milk", true, true, "\u041f\u0440\u043e\u0447\u0438\u0442\u0430\u043d\u043e \u043f\u043e\u0437\u0438\u0446\u0438\u0439: 1. \u041d\u0430\u043f\u0440\u0438\u043c\u0435\u0440: Milk. \u041a\u0430\u0442\u0435\u0433\u043e\u0440\u0438\u0438: \u043f\u0440\u043e\u0434\u0443\u043a\u0442\u044b 1."},
 		{"only whitespace", strings.Repeat(" ", 80) + "\n\t", true, false, ""},
 		{"only controls and bidi", "\x00\x1b\u202e\u2066\n", true, false, ""},
-		{"visible punctuation retained", "<@> [] ** ``,", true, true, ""},
+		{"visible punctuation retained", "<@> [] ** ``,", true, true, "\u041d\u0430\u0437\u0432\u0430\u043d\u0438\u044f \u043f\u043e\u043a\u0443\u043f\u043e\u043a \u043f\u0440\u043e\u0447\u0438\u0442\u0430\u0442\u044c \u043d\u0435 \u0443\u0434\u0430\u043b\u043e\u0441\u044c. \u041f\u0440\u0438\u0448\u043b\u0438\u0442\u0435 \u0431\u043e\u043b\u0435\u0435 \u0447\u0451\u0442\u043a\u043e\u0435 \u0444\u043e\u0442\u043e \u0447\u0435\u043a\u0430, \u0447\u0442\u043e\u0431\u044b \u0443\u0447\u0435\u0441\u0442\u044c \u043f\u043e\u043a\u0443\u043f\u043a\u0438."},
 		{"no visible name after sanitizing", "<@> [] ** ``", true, false, ""},
 		{"rejected named row", strings.Repeat(" ", 80) + "Milk", false, true, ""},
 	} {
@@ -290,7 +290,7 @@ func TestAcceptedRowVisibilityHasNoDisplayLimit(t *testing.T) {
 			count, category := acceptedRows(snapshot)
 			actions := Plan(NewSourceSnapshot(sourceInput()), snapshot, nil)
 			if tc.accepted && tc.visible {
-				if count != 1 || category != "продукты" || textOf(actions) != "Прочитано позиций: 1."+tc.example+" Категории: продукты 1." || emojiOf(actions) != ExtractedEmoji {
+				if count != 1 || category != "продукты" || textOf(actions) != tc.example || emojiOf(actions) != ExtractedEmoji {
 					t.Fatalf("accepted visible row lost: count=%d category=%q actions=%+v", count, category, actions)
 				}
 			} else if count != 0 || category != "" || textOf(actions) != "" || emojiOf(actions) != StoredEmoji {
