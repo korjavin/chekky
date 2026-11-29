@@ -53,18 +53,18 @@ func TestReceiptPolicies(t *testing.T) {
 		{name: "useful partial items", changeResult: func(r *ResultInput) {
 			r.State = ResultPartial
 			r.Rows = []RowInput{named("groceries"), named("groceries"), {Accepted: false, Name: ptr("rejected"), Category: "car"}, {Accepted: true, Name: nil, Category: "car"}, {Accepted: true, Name: ptr("\u202e\x00\t"), Category: "car"}}
-		}, contains: []string{"позиций: 2", "похоже: продукты", "часть данных"}, excludes: []string{"EUR", "сумма", "rejected", "synthetic row", "все", "полностью"}, emoji: ExtractedEmoji},
-		{name: "header amount no currency", changeResult: func(r *ResultInput) { r.Total = ptr("12.3000") }, contains: []string{"сумма 12,3000 EUR (по умолчанию)"}, excludes: []string{"валюта неизвестна", "позиций:", "похоже:"}, emoji: ExtractedEmoji},
-		{name: "header amount invalid currency", changeResult: func(r *ResultInput) { r.Total = ptr("12.30"); r.Currency = ptr("€") }, contains: []string{"сумма 12,30 EUR (по умолчанию)"}, excludes: []string{"€"}, emoji: ExtractedEmoji},
-		{name: "explicit zero retained", changeResult: func(r *ResultInput) { r.Total = ptr("0.00"); r.Currency = ptr("USD") }, contains: []string{"сумма 0,00 USD"}, excludes: []string{"по умолчанию"}, emoji: ExtractedEmoji},
-		{name: "exact negative magnitude", changeResult: func(r *ResultInput) { r.Total = ptr("-123456789012.000001"); r.Currency = ptr("EUR") }, contains: []string{"сумма 123456789012,000001 EUR"}, excludes: []string{"по умолчанию", "сумма -"}, emoji: ExtractedEmoji},
-		{name: "negative zero magnitude", changeResult: func(r *ResultInput) { r.Total = ptr("-0.00") }, contains: []string{"сумма 0,00 EUR (по умолчанию)"}, excludes: []string{"сумма -"}, emoji: ExtractedEmoji},
+		}, contains: []string{"Прочитано позиций: 2.", "Например: synthetic row, synthetic row.", "Категории: продукты 2."}, excludes: []string{"EUR", "Сумма", "rejected", "Возможно", "всё", "полностью"}, emoji: ExtractedEmoji},
+		{name: "header amount no currency", changeResult: func(r *ResultInput) { r.Total = ptr("12.3000") }, contains: []string{"Сумма 12,3000 EUR (по умолчанию)"}, excludes: []string{"валюта неизвестна", "позиций:", "похоже:"}, emoji: ExtractedEmoji},
+		{name: "header amount invalid currency", changeResult: func(r *ResultInput) { r.Total = ptr("12.30"); r.Currency = ptr("€") }, contains: []string{"Сумма 12,30 EUR (по умолчанию)"}, excludes: []string{"€"}, emoji: ExtractedEmoji},
+		{name: "explicit zero retained", changeResult: func(r *ResultInput) { r.Total = ptr("0.00"); r.Currency = ptr("USD") }, contains: []string{"Сумма 0,00 USD"}, excludes: []string{"по умолчанию"}, emoji: ExtractedEmoji},
+		{name: "exact negative magnitude", changeResult: func(r *ResultInput) { r.Total = ptr("-123456789012.000001"); r.Currency = ptr("EUR") }, contains: []string{"Сумма 123456789012,000001 EUR"}, excludes: []string{"по умолчанию", "Сумма -"}, emoji: ExtractedEmoji},
+		{name: "negative zero magnitude", changeResult: func(r *ResultInput) { r.Total = ptr("-0.00") }, contains: []string{"Сумма 0,00 EUR (по умолчанию)"}, excludes: []string{"Сумма -"}, emoji: ExtractedEmoji},
 		{name: "plus sign rejected", changeResult: func(r *ResultInput) { r.Total = ptr("+1.00") }, quiet: true, emoji: StoredEmoji},
-		{name: "currency only", changeResult: func(r *ResultInput) { r.Currency = ptr("GBP") }, contains: []string{"валюта GBP"}, excludes: []string{"сумма", "0", "EUR"}, emoji: ExtractedEmoji},
-		{name: "date only", changeResult: func(r *ResultInput) { r.Date = ptr("2026-11-03") }, contains: []string{"дата 2026-11-03"}, excludes: []string{"сумма", "EUR"}, emoji: ExtractedEmoji},
-		{name: "merchant only", changeResult: func(r *ResultInput) { r.Merchant = ptr("Synthetic shop") }, contains: []string{"магазин: Synthetic shop"}, emoji: ExtractedEmoji},
+		{name: "currency only", changeResult: func(r *ResultInput) { r.Currency = ptr("GBP") }, contains: []string{"Валюта GBP"}, excludes: []string{"Сумма", "0", "EUR"}, emoji: ExtractedEmoji},
+		{name: "date only", changeResult: func(r *ResultInput) { r.Date = ptr("2026-11-03") }, contains: []string{"Дата 2026-11-03"}, excludes: []string{"Сумма", "EUR"}, emoji: ExtractedEmoji},
+		{name: "merchant only", changeResult: func(r *ResultInput) { r.Merchant = ptr("Synthetic shop") }, contains: []string{"Магазин: Synthetic shop"}, emoji: ExtractedEmoji},
 		{name: "invalid scalar fields cannot invent usefulness", changeResult: func(r *ResultInput) { r.Total = ptr("NaN"); r.Currency = ptr("eur"); r.Date = ptr("2026-02-30") }, quiet: true, emoji: StoredEmoji},
-		{name: "scientific amount omitted", changeResult: func(r *ResultInput) { r.Total = ptr("1e3"); r.Rows = []RowInput{named("other")} }, contains: []string{"позиций: 1"}, excludes: []string{"сумма", "1e3", "EUR", "похоже:"}, emoji: ExtractedEmoji},
+		{name: "scientific amount omitted", changeResult: func(r *ResultInput) { r.Total = ptr("1e3"); r.Rows = []RowInput{named("other")} }, contains: []string{"позиций: 1", "Категории: другое 1."}, excludes: []string{"Сумма", "1e3", "EUR", "похоже:"}, emoji: ExtractedEmoji},
 		{name: "empty completed", changeResult: func(r *ResultInput) { r.State = ResultEmpty }, contains: []string{"более чёткое фото"}, emoji: StoredEmoji},
 		{name: "partial without useful data is not empty", changeResult: func(r *ResultInput) { r.State = ResultPartial }, quiet: true, emoji: StoredEmoji},
 		{name: "inconsistent empty is quiet", changeResult: func(r *ResultInput) { r.State = ResultEmpty; r.Rows = []RowInput{named("groceries")} }, quiet: true, emoji: StoredEmoji},
@@ -141,7 +141,7 @@ func TestCategoryMajorityAmongAcceptedKnownNamedRows(t *testing.T) {
 	for category, label := range labels {
 		r := resultInput()
 		r.Rows = []RowInput{named(category)}
-		if text := textOf(Plan(NewSourceSnapshot(sourceInput()), NewResultSnapshot(r), nil)); !strings.Contains(text, "похоже: "+label) {
+		if text := textOf(Plan(NewSourceSnapshot(sourceInput()), NewResultSnapshot(r), nil)); !strings.Contains(text, "Категории: "+label+" 1.") {
 			t.Errorf("missing fixed translation %s", category)
 		}
 	}
@@ -167,7 +167,7 @@ func TestUntrustedStringsAreBoundedAndNotCommands(t *testing.T) {
 			t.Fatal("control/bidi leaked")
 		}
 	}
-	if !strings.HasPrefix(text, "Удалось прочитать часть данных: позиций: 1, похоже: продукты") {
+	if !strings.HasPrefix(text, "Прочитано позиций: 1. Например: synthetic row. Категории: продукты 1.") {
 		t.Fatalf("low priority free text displaced count/category: %q", text)
 	}
 }
@@ -186,7 +186,7 @@ func TestMerchantAutomaticEntitySyntaxIsRemoved(t *testing.T) {
 			r := resultInput()
 			r.Merchant = ptr(tc.merchant)
 			actions := Plan(NewSourceSnapshot(sourceInput()), NewResultSnapshot(r), nil)
-			if text := textOf(actions); text != "Удалось прочитать часть данных: магазин: "+tc.want+"." {
+			if text := textOf(actions); text != "Названия покупок прочитать не удалось. Магазин: "+tc.want+". Пришлите более чёткое фото чека, чтобы учесть покупки." {
 				t.Fatalf("automatic entity syntax retained: %q", text)
 			}
 			for _, a := range actions {
@@ -201,9 +201,9 @@ func TestMerchantAutomaticEntitySyntaxIsRemoved(t *testing.T) {
 	if actions := Plan(NewSourceSnapshot(sourceInput()), NewResultSnapshot(r), nil); textOf(actions) != "" || emojiOf(actions) != StoredEmoji {
 		t.Fatal("phone-only merchant became a useful reply")
 	}
-	// Digits in accepted item names still count: row names are never rendered.
+	// A digits-only accepted name is still useful, but no purchase name was read.
 	r.Rows = []RowInput{{Accepted: true, Name: ptr("123"), Category: "other"}}
-	if text := textOf(Plan(NewSourceSnapshot(sourceInput()), NewResultSnapshot(r), nil)); !strings.Contains(text, "позиций: 1") {
+	if text := textOf(Plan(NewSourceSnapshot(sourceInput()), NewResultSnapshot(r), nil)); text != "Названия покупок прочитать не удалось. Пришлите более чёткое фото чека, чтобы учесть покупки." {
 		t.Fatal("merchant policy affected accepted row counting")
 	}
 }
@@ -271,16 +271,17 @@ func TestAcceptedRowVisibilityHasNoDisplayLimit(t *testing.T) {
 	for _, tc := range []struct {
 		name, rowName     string
 		accepted, visible bool
+		example           string
 	}{
-		{"whitespace prefix", strings.Repeat(" ", 80) + "Milk", true, true},
-		{"newline prefix", "\n\t" + strings.Repeat(" ", 80) + "Milk\n", true, true},
-		{"control and bidi prefix", "\x00\x1b\u202e" + strings.Repeat(" ", 80) + "Milk", true, true},
-		{"sanitized delimiter prefix", strings.Repeat("<@>", 80) + "Milk", true, true},
-		{"only whitespace", strings.Repeat(" ", 80) + "\n\t", true, false},
-		{"only controls and bidi", "\x00\x1b\u202e\u2066\n", true, false},
-		{"visible punctuation retained", "<@> [] ** ``,", true, true},
-		{"no visible name after sanitizing", "<@> [] ** ``", true, false},
-		{"rejected named row", strings.Repeat(" ", 80) + "Milk", false, true},
+		{"whitespace prefix", strings.Repeat(" ", 80) + "Milk", true, true, "\u041f\u0440\u043e\u0447\u0438\u0442\u0430\u043d\u043e \u043f\u043e\u0437\u0438\u0446\u0438\u0439: 1. \u041d\u0430\u043f\u0440\u0438\u043c\u0435\u0440: Milk. \u041a\u0430\u0442\u0435\u0433\u043e\u0440\u0438\u0438: \u043f\u0440\u043e\u0434\u0443\u043a\u0442\u044b 1."},
+		{"newline prefix", "\n\t" + strings.Repeat(" ", 80) + "Milk\n", true, true, "\u041f\u0440\u043e\u0447\u0438\u0442\u0430\u043d\u043e \u043f\u043e\u0437\u0438\u0446\u0438\u0439: 1. \u041d\u0430\u043f\u0440\u0438\u043c\u0435\u0440: Milk. \u041a\u0430\u0442\u0435\u0433\u043e\u0440\u0438\u0438: \u043f\u0440\u043e\u0434\u0443\u043a\u0442\u044b 1."},
+		{"control and bidi prefix", "\x00\x1b\u202e" + strings.Repeat(" ", 80) + "Milk", true, true, "\u041f\u0440\u043e\u0447\u0438\u0442\u0430\u043d\u043e \u043f\u043e\u0437\u0438\u0446\u0438\u0439: 1. \u041d\u0430\u043f\u0440\u0438\u043c\u0435\u0440: Milk. \u041a\u0430\u0442\u0435\u0433\u043e\u0440\u0438\u0438: \u043f\u0440\u043e\u0434\u0443\u043a\u0442\u044b 1."},
+		{"sanitized delimiter prefix", strings.Repeat("<@>", 80) + "Milk", true, true, "\u041f\u0440\u043e\u0447\u0438\u0442\u0430\u043d\u043e \u043f\u043e\u0437\u0438\u0446\u0438\u0439: 1. \u041d\u0430\u043f\u0440\u0438\u043c\u0435\u0440: Milk. \u041a\u0430\u0442\u0435\u0433\u043e\u0440\u0438\u0438: \u043f\u0440\u043e\u0434\u0443\u043a\u0442\u044b 1."},
+		{"only whitespace", strings.Repeat(" ", 80) + "\n\t", true, false, ""},
+		{"only controls and bidi", "\x00\x1b\u202e\u2066\n", true, false, ""},
+		{"visible punctuation retained", "<@> [] ** ``,", true, true, "\u041d\u0430\u0437\u0432\u0430\u043d\u0438\u044f \u043f\u043e\u043a\u0443\u043f\u043e\u043a \u043f\u0440\u043e\u0447\u0438\u0442\u0430\u0442\u044c \u043d\u0435 \u0443\u0434\u0430\u043b\u043e\u0441\u044c. \u041f\u0440\u0438\u0448\u043b\u0438\u0442\u0435 \u0431\u043e\u043b\u0435\u0435 \u0447\u0451\u0442\u043a\u043e\u0435 \u0444\u043e\u0442\u043e \u0447\u0435\u043a\u0430, \u0447\u0442\u043e\u0431\u044b \u0443\u0447\u0435\u0441\u0442\u044c \u043f\u043e\u043a\u0443\u043f\u043a\u0438."},
+		{"no visible name after sanitizing", "<@> [] ** ``", true, false, ""},
+		{"rejected named row", strings.Repeat(" ", 80) + "Milk", false, true, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := resultInput()
@@ -289,7 +290,7 @@ func TestAcceptedRowVisibilityHasNoDisplayLimit(t *testing.T) {
 			count, category := acceptedRows(snapshot)
 			actions := Plan(NewSourceSnapshot(sourceInput()), snapshot, nil)
 			if tc.accepted && tc.visible {
-				if count != 1 || category != "продукты" || textOf(actions) != "Удалось прочитать часть данных: позиций: 1, похоже: продукты." || emojiOf(actions) != ExtractedEmoji {
+				if count != 1 || category != "продукты" || textOf(actions) != tc.example || emojiOf(actions) != ExtractedEmoji {
 					t.Fatalf("accepted visible row lost: count=%d category=%q actions=%+v", count, category, actions)
 				}
 			} else if count != 0 || category != "" || textOf(actions) != "" || emojiOf(actions) != StoredEmoji {

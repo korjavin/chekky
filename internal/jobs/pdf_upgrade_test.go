@@ -235,7 +235,7 @@ func TestPDFUpgradeHistoryAndOneSemanticOutcome(t *testing.T) {
 					}
 					var p intentPayload
 					must(t, json.Unmarshal(native.Intent.Payload, &p))
-					if !strings.Contains(p.Action.Text, "позиций: 1, сумма 33,8500 EUR (по умолчанию), похоже: продукты") || p.Action.ResultID != sourceID(record.Attempt.ID) {
+					if !strings.HasPrefix(p.Action.Text, "Прочитано позиций: 1.") || !strings.Contains(p.Action.Text, "Категории: продукты 1. Сумма 33,8500 EUR (по умолчанию)") || p.Action.ResultID != sourceID(record.Attempt.ID) {
 						t.Fatal("PDF lost tentative summary/projection/binding")
 					}
 					beforeNative := setTextState(h, *native, newState)

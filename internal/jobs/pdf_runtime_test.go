@@ -216,10 +216,10 @@ func TestPDFSpendCurrencyAndNullableEvidence(t *testing.T) {
 				var p intentPayload
 				must(t, json.Unmarshal(texts[0].Intent.Payload, &p))
 				if record.Summary.EffectiveSpend == nil {
-					if strings.Contains(p.Action.Text, "сумма") {
+					if strings.Contains(p.Action.Text, "Сумма") {
 						t.Fatal("item total became header amount")
 					}
-				} else if !strings.Contains(p.Action.Text, "сумма "+strings.ReplaceAll(wantSpend.Amount, ".", ",")+" "+wantCurrency.Code) {
+				} else if !strings.Contains(p.Action.Text, "Сумма "+strings.ReplaceAll(wantSpend.Amount, ".", ",")+" "+wantCurrency.Code) {
 					t.Fatal("wrong exact spend reply")
 				}
 				if (strings.Contains(p.Action.Text, "по умолчанию")) != (record.Summary.EffectiveSpend != nil && wantCurrency.Provenance == currency.Defaulted) {

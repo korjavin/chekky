@@ -84,14 +84,14 @@ func TestSpendThroughCommittedJobReopenAndSnapshot(t *testing.T) {
 				var p intentPayload
 				must(t, json.Unmarshal(texts[0].Intent.Payload, &p))
 				if tc.amount != "" {
-					want := "сумма " + strings.ReplaceAll(tc.amount, ".", ",") + " " + wantCurrency.Code
+					want := "Сумма " + strings.ReplaceAll(tc.amount, ".", ",") + " " + wantCurrency.Code
 					if wantCurrency.Provenance == currency.Defaulted {
 						want += " (по умолчанию)"
 					}
-					if !strings.Contains(p.Action.Text, want) || strings.Contains(p.Action.Text, "сумма -") {
+					if !strings.Contains(p.Action.Text, want) || strings.Contains(p.Action.Text, "Сумма -") {
 						t.Fatal("formatter lost exact magnitude/currency")
 					}
-				} else if strings.Contains(p.Action.Text, "сумма") {
+				} else if strings.Contains(p.Action.Text, "Сумма") {
 					t.Fatal("formatter invented an amount")
 				}
 				gotMetadata, err := h.r.Store.SourceMetadata(ctx, s.ID)
@@ -159,9 +159,9 @@ func TestSpendWordingUpgradeNeverResendsHistoricalText(t *testing.T) {
 					h.r.Sender = senderFunc(func(_ context.Context, a notifications.Action, _ telegram.Gate) telegram.OutputOutcome {
 						if a.Kind == notifications.Reply {
 							sent++
-							want := "Удалось прочитать часть данных: сумма 33,8500 EUR (по умолчанию)."
+							want := "Названия покупок прочитать не удалось. Сумма 33,8500 EUR (по умолчанию). Пришлите более чёткое фото чека, чтобы учесть покупки."
 							if historical.rawCurrency != "null" {
-								want = "Удалось прочитать часть данных: сумма 33,8500 USD."
+								want = "Названия покупок прочитать не удалось. Сумма 33,8500 USD. Пришлите более чёткое фото чека, чтобы учесть покупки."
 							}
 							if a.Text != want {
 								t.Error("obsolete queued text sent")
