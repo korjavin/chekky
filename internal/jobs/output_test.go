@@ -52,7 +52,7 @@ func TestCurrencyPolicyThroughCommittedJobAndSnapshot(t *testing.T) {
 			}
 			var payload intentPayload
 			must(t, json.Unmarshal(texts[0].Intent.Payload, &payload))
-			wantText := "сумма 12,3000 " + want.Code
+			wantText := "Сумма 12,3000 " + want.Code
 			if want.Provenance == currency.Defaulted {
 				wantText += " (по умолчанию)"
 			}

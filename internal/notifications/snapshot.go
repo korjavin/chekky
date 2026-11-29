@@ -105,6 +105,9 @@ type ResultInput struct {
 	// unsupported PDF job. It never identifies the selected recognition result
 	// or grants a reply/success; the caller supplies it only while not useful.
 	PDFDeferredID string
+	// ItemsMaybeIncomplete: the stored result quarantined rows or the model did
+	// not report complete. It only adds a warning; false never claims completeness.
+	ItemsMaybeIncomplete bool
 }
 
 // PDFRejection is mapped only from the adapter's typed, provenance-bound result,
@@ -130,6 +133,7 @@ type ResultSnapshot struct {
 	state                           ResultState
 	merchant, date, total, currency string
 	rows                            []resultRow
+	itemsMaybeIncomplete            bool
 	pdfRejection                    PDFRejection
 	pdfDeferredID                   string
 }
@@ -142,7 +146,7 @@ func NewResultSnapshot(in ResultInput) ResultSnapshot {
 		return *s
 	}
 	r := ResultSnapshot{id: in.ID, sourceID: in.SourceID, durable: in.Durable, state: in.State,
-		merchant: value(in.Merchant), date: value(in.Date), total: value(in.Total), currency: value(in.Currency), pdfRejection: in.PDFRejection, pdfDeferredID: in.PDFDeferredID}
+		merchant: value(in.Merchant), date: value(in.Date), total: value(in.Total), currency: value(in.Currency), itemsMaybeIncomplete: in.ItemsMaybeIncomplete, pdfRejection: in.PDFRejection, pdfDeferredID: in.PDFDeferredID}
 	for _, row := range in.Rows {
 		r.rows = append(r.rows, resultRow{value(row.Name), row.Category, row.Accepted})
 	}

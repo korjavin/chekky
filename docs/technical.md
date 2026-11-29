@@ -613,7 +613,20 @@ Previously attempted signed replies in both pre-EUR and EUR/defaulted formats
 (also extracted currencies and albums) remain suppressed with unchanged attempt
 budgets/evidence. Never-attempted pending replies may send current wording once.
 
-Named-row counts describe accepted rows read, not exhaustive item counts. A valid
+The useful-result reply says first whether purchases were read, because the
+480-rune cut drops the end. With accepted named rows it starts `Прочитано
+позиций: N.` plus up to three example names in receipt order (merchant
+free-text sanitizer, 30 runes each; names without letters are skipped), then
+`Возможно, видны не все позиции.` when the stored result quarantined rows or the
+model did not report complete, then per-category counts (`Категории: продукты 9,
+другое 1.`; other/unknown is `другое`; count descending, then taxonomy order,
+never map order: the text is the notification identity), then amount, merchant
+and date. Without named rows it starts `Названия покупок прочитать не удалось.`
+and ends asking for a clearer photo (PDF: a photo). Counts describe accepted
+rows read, never completeness; no line-total arithmetic is done. The previous
+count/majority-category wording is a frozen historical format: photo receipts
+already attempted in it (sent or unconfirmed) get no new reply, and PDFs keep
+their text-independent `output-pdf-v1` outcome. A valid
 completed empty result asks for a photo. Provider/auth/quota/refusal/truncation
 failures stay operator-only and never blame the original. Unsupported
 image/size/dimension limits get truthful saved-but-unsupported replies without
@@ -654,7 +667,7 @@ remain unchanged. A crash during a provider call may consume an ordinary bounded
 retry; this is not an exactly-once provider execution guarantee.
 
 Useful PDFs retain their PDF kind and share the bounded tentative Russian
-summary, accepted named-row count, categories and currency/spend projections.
+summary, item line, coverage warning, category counts and currency/spend projections.
 Empty output gets PDF-specific saved-but-unread guidance. Typed PDF input
 guidance requires unsupported + nonretryable Failure + no useful fields + matching
 document provenance + PDFRejection. V1 emits only local request-size rejection;

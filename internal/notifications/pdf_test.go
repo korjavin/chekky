@@ -17,8 +17,8 @@ func TestPDFNotificationsKeepKindAndAcceptedResultPolicy(t *testing.T) {
 		{"empty", ResultEmpty, nil, "PDF сохранён, но прочитать данные чека не удалось. Пришлите фото чека.", StoredEmoji},
 		{"currency_only", ResultPartial, func(r *ResultInput) { r.Currency = ptr("EUR") }, "", StoredEmoji},
 		{"null", ResultPartial, nil, "", StoredEmoji},
-		{"header", ResultPartial, func(r *ResultInput) { r.Total = ptr("-123456789012.000001") }, "сумма 123456789012,000001 EUR (по умолчанию)", ExtractedEmoji},
-		{"named_row", ResultPartial, func(r *ResultInput) { r.Rows = []RowInput{named("groceries")} }, "позиций: 1, похоже: продукты", ExtractedEmoji},
+		{"header", ResultPartial, func(r *ResultInput) { r.Total = ptr("-123456789012.000001") }, "Названия покупок прочитать не удалось. Сумма 123456789012,000001 EUR (по умолчанию). Пришлите фото чека, чтобы учесть покупки.", ExtractedEmoji},
+		{"named_row", ResultPartial, func(r *ResultInput) { r.Rows = []RowInput{named("groceries")} }, "Прочитано позиций: 1. Например: synthetic row. Категории: продукты 1.", ExtractedEmoji},
 		{"unnamed_row", ResultPartial, func(r *ResultInput) { r.Rows = []RowInput{{Accepted: true, Category: "groceries"}} }, "", StoredEmoji},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

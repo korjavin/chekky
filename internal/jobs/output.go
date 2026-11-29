@@ -109,6 +109,7 @@ func (r *Runtime) snapshots(ctx context.Context, w storage.SourceWorkSnapshot, e
 			ri.State = notifications.ResultPartial
 			h := record.Result.Headers
 			ri.Merchant, ri.Date, ri.Total, ri.Currency = h.Merchant, h.Date, h.Total, h.Currency
+			ri.ItemsMaybeIncomplete = len(record.Result.Rejected) > 0 || !record.Result.ReportedComplete
 			for _, row := range record.Result.Rows {
 				ri.Rows = append(ri.Rows, notifications.RowInput{Accepted: true, Name: row.Name, Category: row.Category})
 			}

@@ -207,13 +207,21 @@ var labels = map[string]string{
 	"groceries": "продукты", "household": "товары для дома", "personal_care": "личная гигиена", "health": "здоровье", "dining": "кафе и рестораны", "transport": "транспорт", "car": "автомобиль", "housing_utilities": "жильё и коммунальные услуги", "clothing": "одежда", "electronics": "электроника", "subscriptions": "подписки", "leisure": "досуг", "travel": "путешествия", "education": "образование",
 }
 
+// Taxonomy order breaks count ties in the category list; "other" and unknown
+// categories share the last bucket.
+var categoryOrder = []string{"groceries", "household", "personal_care", "health", "dining", "transport", "car", "housing_utilities", "clothing", "electronics", "subscriptions", "leisure", "travel", "education", "other"}
+
+// visibleRow checks the entire sanitized name for visible content; leading
+// whitespace must not consume a display rune budget.
+func visibleRow(row resultRow) bool {
+	return row.accepted && clean(row.name, utf8.RuneCountInString(row.name)) != ""
+}
+
 func acceptedRows(r ResultSnapshot) (int, string) {
 	count, known := 0, 0
 	categories := map[string]int{}
 	for _, row := range r.rows {
-		// Names are never rendered. Check the entire sanitized name for visible
-		// content; leading whitespace must not consume a display rune budget.
-		if !row.accepted || clean(row.name, utf8.RuneCountInString(row.name)) == "" {
+		if !visibleRow(row) {
 			continue
 		}
 		count++
@@ -249,15 +257,16 @@ func HasUsefulData(s SourceSnapshot, r ResultSnapshot) bool { return useful(s, r
 func validDate(s string) bool { _, err := time.Parse("2006-01-02", s); return err == nil }
 
 func replyText(s SourceSnapshot, r ResultSnapshot) string {
-	return receiptReplyText(s, r, currentSpend)
+	return receiptReplyText(s, r, currentItems)
 }
 
 type replyFormat int
 
 const (
-	currentSpend   replyFormat = iota
-	signedCurrency             // .20: signed totals, with defaulted EUR marker
-	signedUnknown              // pre-.20: signed totals, unknown currency wording
+	currentItems   replyFormat = iota // ck-00h.26: item names, coverage warning, category counts
+	spendSummary                      // .24: normalized spend, count and majority category
+	signedCurrency                    // .20: signed totals, with defaulted EUR marker
+	signedUnknown                     // pre-.20: signed totals, unknown currency wording
 )
 
 // HistoricalReplies reconstructs released text identities from signed evidence,
@@ -265,10 +274,11 @@ const (
 // callers must never send them or reopen their attempt budgets.
 func HistoricalReplies(s SourceSnapshot, r ResultSnapshot) []Action {
 	var actions []Action
+	// PDF replies are keyed by the text-independent output-pdf-v1 upgrade chain.
 	if !validSource(s) || s.data.Kind == PDF {
 		return nil
 	}
-	for _, format := range []replyFormat{signedCurrency, signedUnknown} {
+	for _, format := range []replyFormat{spendSummary, signedCurrency, signedUnknown} {
 		if text := receiptReplyText(s, r, format); text != "" {
 			d := s.data
 			actions = append(actions, NewAction(Action{Kind: Reply, ChatID: d.ChatID, ChatType: d.ChatType, MessageID: d.MessageID, SourceID: d.ID, ResultID: resultIdentity(s, r), Text: text}))
@@ -323,29 +333,17 @@ func receiptReplyText(s SourceSnapshot, r ResultSnapshot, format replyFormat) st
 	if !useful(s, r) {
 		return ""
 	}
+	if format == currentItems {
+		return itemsReplyText(s, r)
+	}
+	// Frozen historical formats: keep byte-for-byte, they are reply identities.
 	var parts []string
 	n, category := acceptedRows(r)
 	if n > 0 {
 		parts = append(parts, fmt.Sprintf("позиций: %d", n))
 	}
-	if exactDecimal.MatchString(r.total) {
-		total := r.total
-		if format == currentSpend {
-			total = spend.Resolve(&r.total).Amount
-		}
-		amount := "сумма " + strings.ReplaceAll(total, ".", ",")
-		effective := currency.Resolve(&r.currency)
-		if format == signedUnknown && effective.Provenance == currency.Defaulted {
-			amount += " (валюта неизвестна)"
-		} else {
-			amount += " " + effective.Code
-			if effective.Provenance == currency.Defaulted {
-				amount += " (по умолчанию)"
-			}
-		}
+	if amount := amountText(r, format); amount != "" {
 		parts = append(parts, amount)
-	} else if currencyCode.MatchString(r.currency) {
-		parts = append(parts, "валюта "+r.currency)
 	}
 	if category != "" {
 		parts = append(parts, "похоже: "+category)
@@ -360,6 +358,102 @@ func receiptReplyText(s SourceSnapshot, r ResultSnapshot, format replyFormat) st
 	return plain("Удалось прочитать часть данных: "+strings.Join(parts, ", ")+".", MaxTextRunes)
 }
 
+func amountText(r ResultSnapshot, format replyFormat) string {
+	if !exactDecimal.MatchString(r.total) {
+		if currencyCode.MatchString(r.currency) {
+			return "валюта " + r.currency
+		}
+		return ""
+	}
+	total := r.total
+	if format == currentItems || format == spendSummary {
+		total = spend.Resolve(&r.total).Amount
+	}
+	amount := "сумма " + strings.ReplaceAll(total, ".", ",")
+	effective := currency.Resolve(&r.currency)
+	if format == signedUnknown && effective.Provenance == currency.Defaulted {
+		return amount + " (валюта неизвестна)"
+	}
+	amount += " " + effective.Code
+	if effective.Provenance == currency.Defaulted {
+		amount += " (по умолчанию)"
+	}
+	return amount
+}
+
+// itemsReplyText says first whether purchases were read, because plain cuts the
+// end: items line, coverage warning, category counts, then headers. It never
+// claims completeness and does no arithmetic over line amounts.
+func itemsReplyText(s SourceSnapshot, r ResultSnapshot) string {
+	n, names, counts := 0, []string(nil), map[string]int{}
+	for _, row := range r.rows {
+		if !visibleRow(row) {
+			continue
+		}
+		n++
+		// Sanitize the whole name before the display cut, so leading junk does not
+		// eat the budget; a name without letters (digits, punctuation) is skipped.
+		if name := plain(cleanFreeText(row.name, utf8.RuneCountInString(row.name)), 30); strings.IndexFunc(name, unicode.IsLetter) >= 0 && len(names) < 3 {
+			names = append(names, name)
+		}
+		category := row.category
+		if _, ok := labels[category]; !ok {
+			category = "other"
+		}
+		counts[category]++
+	}
+	var sentences []string
+	if n > 0 {
+		items := fmt.Sprintf("Прочитано позиций: %d.", n)
+		if len(names) > 0 {
+			items += " Например: " + strings.Join(names, ", ") + "."
+		}
+		sentences = append(sentences, items)
+		if r.itemsMaybeIncomplete {
+			sentences = append(sentences, "Возможно, видны не все позиции.")
+		}
+		// Iterate the fixed taxonomy, never the map: the text is the identity.
+		var order []string
+		for _, c := range categoryOrder {
+			if counts[c] > 0 {
+				order = append(order, c)
+			}
+		}
+		sort.SliceStable(order, func(i, j int) bool { return counts[order[i]] > counts[order[j]] })
+		var list []string
+		for _, c := range order {
+			label := labels[c]
+			if label == "" {
+				label = "другое"
+			}
+			list = append(list, fmt.Sprintf("%s %d", label, counts[c]))
+		}
+		sentences = append(sentences, "Категории: "+strings.Join(list, ", ")+".")
+	} else {
+		sentences = append(sentences, "Названия покупок прочитать не удалось.")
+	}
+	var parts []string
+	if amount := amountText(r, currentItems); amount != "" {
+		parts = append(parts, amount)
+	}
+	if merchant := cleanMerchant(r.merchant); merchant != "" {
+		parts = append(parts, "магазин: "+merchant)
+	}
+	if validDate(r.date) {
+		parts = append(parts, "дата "+r.date)
+	}
+	if header := strings.Join(parts, ", "); header != "" {
+		first, size := utf8.DecodeRuneInString(header)
+		sentences = append(sentences, string(unicode.ToUpper(first))+header[size:]+".")
+	}
+	if n == 0 && s.data.Kind == PDF {
+		sentences = append(sentences, "Пришлите фото чека, чтобы учесть покупки.")
+	} else if n == 0 {
+		sentences = append(sentences, "Пришлите более чёткое фото чека, чтобы учесть покупки.")
+	}
+	return plain(strings.Join(sentences, " "), MaxTextRunes)
+}
+
 // clean removes controls, bidi/format characters and markup/link/mention
 // delimiters. Free-text merchants additionally remove automatic entity syntax.
 func clean(s string, limit int) string {
@@ -372,18 +466,20 @@ func clean(s string, limit int) string {
 	return plain(s, limit)
 }
 
-// The merchant is the only free-text value rendered in replies. Remove domain,
-// hashtag/cashtag syntax and numeric phone content even without parse_mode:
-// Telegram can recognize automatic entities in otherwise plain text. Exact
-// typed amounts and dates are formatted separately and never passed here.
-func cleanMerchant(s string) string {
+func cleanMerchant(s string) string { return cleanFreeText(s, 80) }
+
+// Merchant and item names are the only free-text values rendered in replies.
+// Remove domain, hashtag/cashtag syntax and numeric phone content even without
+// parse_mode: Telegram can recognize automatic entities in otherwise plain
+// text. Exact typed amounts and dates are formatted separately.
+func cleanFreeText(s string, limit int) string {
 	s = strings.Map(func(r rune) rune {
 		if unicode.IsNumber(r) || strings.ContainsRune(".#$+", r) {
 			return ' '
 		}
 		return r
 	}, s)
-	return clean(s, 80)
+	return clean(s, limit)
 }
 
 func plain(s string, limit int) string {
