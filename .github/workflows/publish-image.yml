@@ -1,6 +1,8 @@
 name: Publish reviewed image
 
 on:
+  push:
+    branches: [main]
   workflow_dispatch:
     inputs:
       source_sha:
@@ -14,6 +16,7 @@ permissions:
 concurrency:
   group: reviewed-image-publication
   cancel-in-progress: false
+  queue: max # default keeps one pending run, so a third trigger would drop a merge's publication
 
 jobs:
   publish:
@@ -34,7 +37,8 @@ jobs:
       - name: Validate full merged source SHA and publisher contracts
         id: validate
         env:
-          DISPATCH_SOURCE_SHA: ${{ inputs.source_sha }}
+          # push publishes the merge commit itself; dispatch publishes the named older main SHA
+          DISPATCH_SOURCE_SHA: ${{ github.event_name == 'push' && github.sha || inputs.source_sha }}
         run: |
           python3 publisher/scripts/image-publication-test.py
           python3 publisher/scripts/image-publication.py validate --repository publisher
