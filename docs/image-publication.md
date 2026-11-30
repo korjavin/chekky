@@ -13,8 +13,8 @@ for an older reviewed SHA, dispatch instead. Verify the run's artifact and
 registry bytes, and retain the proof.
 Until that succeeds, the publisher has code validation only, not publishing
 proof. An early .19 proof image is **not the launch image**: ck-00h.15 must
-dispatch again after .7 and all final runtime dependencies merge, using that
-final reviewed main SHA. No branch, PR, prerelease, or unreviewed image qualifies
+verify publication evidence for the final reviewed main SHA after .7 and all final
+runtime dependencies merge (its push run, or a dispatch if that run is missing). No branch, PR, prerelease, or unreviewed image qualifies
 for launch. Successful publication does not establish runtime readiness.
 
 ## Triggers
@@ -44,7 +44,7 @@ comes from the dispatched main workflow commit, separately from selected source.
 Dispatch only with `--ref main`; other refs are rejected by the job guard.
 
 On a development/operator machine, set `SOURCE_SHA` to the full reviewed merge
-SHA (for stage 2's first proof, use the publisher PR merge SHA). Then:
+SHA of the older commit to republish. Then:
 
 ```sh
 git fetch origin
