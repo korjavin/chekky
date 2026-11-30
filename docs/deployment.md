@@ -25,7 +25,7 @@ runtime must validate and use the Anthropic and R2 settings shown here.
 
 | Variable | Contract |
 | --- | --- |
-| `CHEKKY_IMAGE` | Reviewed image `registry/repository@sha256:...`; no floating tag at rollout |
+| `CHEKKY_IMAGE` | Reviewed image `registry/repository@sha256:...`; no floating tag at rollout. Branch `deploy` pins it literally (below) |
 | `CHEKKY_HOST_DATA_DIR` | Explicit canonical **existing** directory on approved external mount |
 | `CHEKKY_TELEGRAM_BOT_TOKEN` | Stash-sourced Telegram credential |
 | `CHEKKY_ALLOWED_GROUP_IDS` | Comma-separated signed negative int64 chat IDs; dedicated receipt group |
@@ -110,6 +110,25 @@ launch-runtime proof or a substitute for publishing the merged runtime.
 Go build/tests/vet and shell syntax checks passed. These checks do not establish
 live startup, container SIGTERM completion, external-host storage, R2 or restore
 health; those checks require the merged launch runtime and rollout gates below.
+
+## Deploy branch, rollback and HOLD
+
+Every merge to main publishes its image. Unless `deploy` is held or a newer
+merge has already reached main, the run then commits to branch `deploy` a
+`deploy/compose.yaml` that differs from main's only in the `image:` line, which
+pins that run's verified digest ([promotion](image-publication.md#promotion-to-the-deploy-branch)).
+Point the Portainer stack at branch `deploy`, path `deploy/compose.yaml`, with
+GitOps polling; the remaining `${...}` values still come from stack env. Main's
+file keeps `${CHEKKY_IMAGE:?...}` for local rendering.
+
+- **Rollback:** commit on `deploy` an edit of `deploy/compose.yaml` whose
+  `image:` line names the previous verified digest. `git revert` of a promotion
+  commit works only when an earlier `deploy` commit already held that file: the
+  first promotion is a root commit, and reverting it deletes the file Portainer
+  reads. The next merge to main promotes again.
+- **Hold:** also commit an empty `deploy/HOLD` on `deploy`. While it exists,
+  merges still publish but never promote. Delete it to resume; the next merge
+  promotes.
 
 ## External storage gate (before any stack creation)
 
