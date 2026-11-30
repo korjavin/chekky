@@ -266,10 +266,36 @@ class PublicationTests(unittest.TestCase):
             result = json.loads(artifact.read_text())
             self.assertEqual(result["source_sha"], SYNTHETIC_SHA)
             self.assertEqual(result["run_url"], PUB.REPOSITORY + "/actions/runs/123")
+            self.assertEqual(result["event"], "workflow_dispatch")
             self.assertEqual(result["workflow_sha"], "c" * 40)
             self.assertEqual(result["image_digest"], "sha256:" + "d" * 64)
             self.assertNotIn(SYNTHETIC_TOKEN, artifact.read_text() + state.read_text())
             self.assertFalse(configs[-1].exists())
+
+    def test_publication_event_and_ref_guard(self):
+        cases = (("push", "refs/heads/main", True), ("workflow_dispatch", "refs/heads/main", True),
+                 ("pull_request", "refs/heads/main", False), ("schedule", "refs/heads/main", False),
+                 ("push", "refs/heads/feature", False), ("push", "refs/tags/v1", False))
+        for event, ref, accepted in cases:
+            with self.subTest(event=event, ref=ref), tempfile.TemporaryDirectory() as temp:
+                state, artifact = Path(temp) / "state.json", Path(temp) / "artifact.json"
+                state.write_text(json.dumps(evidence()))
+                env = {"GITHUB_ACTOR": "synthetic-actor", "GITHUB_TOKEN": SYNTHETIC_TOKEN,
+                       "GITHUB_REPOSITORY": "korjavin/chekky", "GITHUB_REF": ref,
+                       "GITHUB_EVENT_NAME": event, "GITHUB_SHA": "c" * 40,
+                       "GITHUB_RUN_ID": "123", "GITHUB_RUN_ATTEMPT": "1"}
+                with redirect_stdout(io.StringIO()), patch.dict(os.environ, env), \
+                     patch.object(PUB, "image_config", return_value=config()), \
+                     patch.object(PUB, "exported_config_digest", return_value=CONFIG_ID), \
+                     patch.object(PUB, "run", return_value=b""), \
+                     patch.object(PUB, "remote", return_value="sha256:" + "d" * 64):
+                    if accepted:
+                        PUB.publish(state, artifact, SYNTHETIC_SHA)
+                        self.assertEqual(json.loads(artifact.read_text())["event"], event)
+                    else:
+                        with self.assertRaisesRegex(ValueError, "push or dispatch on main"):
+                            PUB.publish(state, artifact, SYNTHETIC_SHA)
+                        self.assertFalse(artifact.exists())
 
 
 if __name__ == "__main__":

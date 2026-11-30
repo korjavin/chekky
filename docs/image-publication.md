@@ -15,9 +15,24 @@ dispatch again after .7 and all final runtime dependencies merge, using that
 final reviewed main SHA. No branch, PR, prerelease, or unreviewed image qualifies
 for launch. Successful publication does not establish runtime readiness.
 
-## Select and dispatch the reviewed source
+## Triggers
 
-The operator must confirm independent review and green CI for the full selected
+Two triggers exist, both only on `main`; any other event or ref is refused.
+
+- **Push to main (automatic):** every merge publishes `ghcr.io/korjavin/chekky:<merge sha>`
+  with no human action. The source SHA is the pushed head (`github.sha`), and the
+  artifact's `event` is `push`. Review and CI are the merge gate here, so there is
+  no separate operator confirmation. Runs queue one at a time and are never
+  cancelled, so two quick merges both publish.
+- **Manual dispatch:** republish an older reviewed main commit, as described below.
+  The artifact's `event` is `workflow_dispatch`.
+
+The publisher's own pinned-builder test/vet stay the authoritative gate for both.
+Publication still does not establish runtime readiness or approve a launch.
+
+## Select and dispatch the reviewed source (manual dispatch)
+
+For a manual dispatch the operator must confirm independent review and green CI for the full selected
 commit. Main ancestry proves merged history, not the quality or existence of
 review; review is a separate mandatory operator gate. The workflow accepts only
 40 lowercase hex characters, confirms ancestry and membership in fetched main's
@@ -48,7 +63,8 @@ gh run download "$RUN_ID" --repo korjavin/chekky --name "image-publication-$SOUR
 python3 scripts/image-publication.py verify --repository . --artifact "publication-$RUN_ID-$RUN_ATTEMPT/image-publication.json" --source-sha "$SOURCE_SHA" --run-id "$RUN_ID"
 ```
 
-Use a fresh artifact directory. Require `workflow_dispatch`, `main`, successful
+Use a fresh artifact directory. For a push run, take `RUN_ID` from `gh run list --event push`
+and `SOURCE_SHA` is the run's head SHA. Require `push` or `workflow_dispatch`, `main`, successful
 conclusion, the expected reviewed publisher `headSha`, matching attempt, and the
 artifact's `workflow_sha`, `source_sha`, `run_id`, `run_attempt`, and `run_url`.
 The run's head SHA identifies the publisher code; the artifact's source SHA

@@ -75,7 +75,8 @@ replica or run a second poller against the same bot. Process locking and Telegra
 409 handling supplement this operational constraint.
 
 After .7 lands, publish the exact reviewed launch commit through the
-[off-host image publisher](image-publication.md) (ck-00h.19), then retain its
+[off-host image publisher](image-publication.md) (ck-00h.19; runs automatically on
+each push to main, or by manual dispatch of an older main SHA), then retain its
 same-SHA digest evidence and verify registry pull authorization in ck-00h.15.
 An earlier publisher proof is not the launch image. Reinspect user,
 architecture, entrypoint, absence of ports and image contents for that image.

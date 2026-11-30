@@ -223,7 +223,7 @@ def publish(state, output, sha):
     require(os.environ.get("GITHUB_TOKEN") and os.environ.get("GITHUB_ACTOR"), "ephemeral job credentials missing")
     require(os.environ.get("GITHUB_REPOSITORY") == "korjavin/chekky" and
             os.environ.get("GITHUB_REF") == "refs/heads/main" and
-            os.environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch", "publisher must run from dispatched main")
+            os.environ.get("GITHUB_EVENT_NAME") in ("push", "workflow_dispatch"), "publisher must run from a push or dispatch on main")
     evidence = json.loads(state.read_text())
     require(evidence["source_sha"] == sha and evidence["tag"] == IMAGE + ":" + sha, "build/source binding mismatch")
     inspect_config(image_config(evidence["tag"]), sha)
@@ -237,7 +237,7 @@ def publish(state, output, sha):
         print("Full-SHA GHCR tag pushed; verifying remote bytes", flush=True)
         evidence["image_digest"] = remote(evidence, env)
     evidence.update({
-        "workflow_sha": workflow_sha, "run_id": run_id, "run_attempt": attempt,
+        "event": os.environ["GITHUB_EVENT_NAME"], "workflow_sha": workflow_sha, "run_id": run_id, "run_attempt": attempt,
         "run_url": REPOSITORY + "/actions/runs/" + run_id,
         "workflow": ".github/workflows/publish-image.yml",
         "checks": ["pinned-builder-test", "pinned-builder-vet", "local-config", "remote-manifest", "pulled-config"],
