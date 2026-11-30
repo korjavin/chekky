@@ -7,6 +7,7 @@ import io
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tarfile
@@ -346,10 +347,10 @@ class PromotionTests(unittest.TestCase):
         self.git("push", "-q", "origin", "HEAD:refs/heads/main")
         return self.git("rev-parse", "HEAD")
 
-    def promote(self, image, sha):
+    def promote(self, image, sha, path=os.environ["PATH"]):
         runner = Path(tempfile.mkdtemp(dir=self.root))
         env = os.environ | HERMETIC_GIT | {"IMAGE": image, "SOURCE_SHA": sha, "GITHUB_TOKEN": SYNTHETIC_TOKEN,
-                                           "REMOTE": str(self.origin), "RUNNER_TEMP": str(runner)}
+                                           "REMOTE": str(self.origin), "RUNNER_TEMP": str(runner), "PATH": path}
         return subprocess.run(["bash", "-c", promote_script()], env=env, capture_output=True, text=True)
 
     def deploy_tip(self):
@@ -386,6 +387,17 @@ class PromotionTests(unittest.TestCase):
         self.assertIn("main moved past", rerun.stdout)
         self.assertEqual(self.deploy_tip(), tip)
         self.assertIn("    image: " + DIGEST_B + "\n", self.deployed())
+
+    def test_failed_main_head_lookup_fails_instead_of_skipping(self):
+        wrapper = self.root / "bin"
+        wrapper.mkdir()
+        (wrapper / "git").write_text('#!/bin/sh\ncase "$1 $*" in "ls-remote "*refs/heads/main*) exit 128;; esac\n'
+                                     'exec ' + shutil.which("git") + ' "$@"\n')
+        (wrapper / "git").chmod(0o755)
+        result = self.promote(DIGEST_A, self.git("rev-parse", "HEAD"), str(wrapper) + os.pathsep + os.environ["PATH"])
+        self.assertNotEqual(result.returncode, 0)
+        self.assertNotIn("main moved past", result.stdout)
+        self.assertEqual(self.deploy_tip(), "")
 
     def test_hold_on_deploy_skips_promotion(self):
         self.assertEqual(self.promote(DIGEST_A, self.git("rev-parse", "HEAD")).returncode, 0)

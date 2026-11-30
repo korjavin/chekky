@@ -129,11 +129,13 @@ jobs:
             echo "::notice::branch deploy already pins this image"
             exit 0
           fi
+          git commit -q -m "deploy: promote $SOURCE_SHA" -m "Image: $IMAGE"
           # The concurrency group serializes runs but does not prove freshness.
-          if [ "$(git ls-remote origin refs/heads/main | cut -f1)" != "$SOURCE_SHA" ]; then
+          # Standalone assignment: a failed lookup fails the step, never reads as stale.
+          main_head=$(git ls-remote --exit-code origin refs/heads/main)
+          if [ "${main_head%%$'\t'*}" != "$SOURCE_SHA" ]; then
             echo "::notice::main moved past $SOURCE_SHA; the newer run promotes"
             exit 0
           fi
-          git commit -q -m "deploy: promote $SOURCE_SHA" -m "Image: $IMAGE"
           git push -q origin HEAD:refs/heads/deploy
           echo "::notice::branch deploy now pins $IMAGE from $SOURCE_SHA"
