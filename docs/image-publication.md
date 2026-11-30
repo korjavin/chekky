@@ -32,6 +32,23 @@ Two triggers exist, both only on `main`; any other event or ref is refused.
 The publisher's own pinned-builder test/vet stay the authoritative gate for both.
 Publication still does not establish runtime readiness or approve a launch.
 
+## Promotion to the deploy branch
+
+After a successful **push** run, a second job `promote` writes
+`deploy/compose.yaml` to branch `deploy`: main's file at the run's SHA with only
+the `image:` line replaced by the verified `ghcr.io/korjavin/chekky@sha256:...`
+reference from the publish job. Every other `${...}` stays for Portainer stack
+env; no secret or env value enters the branch. Portainer polls `deploy` (see
+[deployment](deployment.md#deploy-branch-rollback-and-hold)). Manual dispatch never promotes.
+
+The job alone holds `contents: write` and runs only inline git, nothing from the
+checked-out source. It fails, without echoing the value, on anything not matching
+`^ghcr\.io/korjavin/chekky@sha256:[0-9a-f]{64}$`. It exits green with a notice
+and does not push when `deploy/HOLD` exists on `deploy`, when `deploy` already
+pins the image, or when main's head is no longer the run's SHA (a newer run
+promotes). It commits on top of the observed `deploy` tip, creating the branch on
+the first run, and never force-pushes; the commit message names the source SHA.
+
 ## Select and dispatch the reviewed source (manual dispatch)
 
 For a manual dispatch the operator must confirm independent review and green CI for the full selected

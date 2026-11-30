@@ -26,6 +26,8 @@ jobs:
     permissions:
       contents: read
       packages: write
+    outputs:
+      image: ${{ steps.digest.outputs.image }}
     steps:
       - name: Check out trusted publisher and main history
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -57,6 +59,9 @@ jobs:
           PUBLICATION_SOURCE_SHA: ${{ steps.validate.outputs.source_sha }}
           GITHUB_TOKEN: ${{ github.token }}
         run: python3 publisher/scripts/image-publication.py publish --state "$RUNNER_TEMP/image-publication-state.json" --output publication/image-publication.json
+      - name: Expose verified digest reference for promotion
+        id: digest
+        run: printf 'image=ghcr.io/korjavin/chekky@%s\n' "$(jq -r .image_digest publication/image-publication.json)" >> "$GITHUB_OUTPUT"
       - name: Retain only nonsecret publication evidence
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -64,3 +69,71 @@ jobs:
           path: publication/image-publication.json
           if-no-files-found: error
           retention-days: 30
+
+  promote:
+    # Push only: dispatch republishes an older SHA and must never move deploy.
+    needs: publish
+    if: github.event_name == 'push' && github.repository == 'korjavin/chekky' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      # Inline git only: nothing from the checked-out source runs with contents:write.
+      - name: Promote verified digest to deploy branch
+        env:
+          IMAGE: ${{ needs.publish.outputs.image }}
+          SOURCE_SHA: ${{ github.sha }}
+          GITHUB_TOKEN: ${{ github.token }}
+          REMOTE: https://github.com/korjavin/chekky.git
+        run: |
+          set -euo pipefail
+          if [[ ! "$IMAGE" =~ ^ghcr\.io/korjavin/chekky@sha256:[0-9a-f]{64}$ ]]; then
+            echo "::error::publish output is not a ghcr.io/korjavin/chekky@sha256 digest reference"
+            exit 1
+          fi
+          if [[ ! "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::source SHA must be 40 lowercase hex characters"
+            exit 1
+          fi
+          git init -q -b deploy "$RUNNER_TEMP/deploy-promotion"
+          cd "$RUNNER_TEMP/deploy-promotion"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git config http.https://github.com/.extraheader "AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GITHUB_TOKEN" | base64 -w0)"
+          git remote add origin "$REMOTE"
+          git fetch -q --no-tags origin +refs/heads/main:refs/remotes/origin/main
+          rc=0
+          git ls-remote --exit-code origin refs/heads/deploy > /dev/null || rc=$?
+          if [ "$rc" = 0 ]; then
+            git fetch -q --no-tags origin +refs/heads/deploy:refs/remotes/origin/deploy
+            git reset -q --hard refs/remotes/origin/deploy
+            if [ -e deploy/HOLD ]; then
+              echo "::notice::deploy/HOLD is present on branch deploy; image published but not promoted"
+              exit 0
+            fi
+          elif [ "$rc" != 2 ]; then
+            exit "$rc"
+          fi
+          # Only the image: line changes; every other ${...} stays for Portainer stack env.
+          pattern='^    image: \$\{CHEKKY_IMAGE:\?[^}]*\}$'
+          git show "$SOURCE_SHA:deploy/compose.yaml" > "$RUNNER_TEMP/compose.source.yaml"
+          if [ "$(grep -cE "$pattern" "$RUNNER_TEMP/compose.source.yaml" || true)" != 1 ]; then
+            echo "::error::deploy/compose.yaml must have exactly one templated CHEKKY_IMAGE image: line"
+            exit 1
+          fi
+          mkdir -p deploy
+          sed -E "s#$pattern#    image: $IMAGE#" "$RUNNER_TEMP/compose.source.yaml" > deploy/compose.yaml
+          git add deploy/compose.yaml
+          if git diff --cached --quiet; then
+            echo "::notice::branch deploy already pins this image"
+            exit 0
+          fi
+          # The concurrency group serializes runs but does not prove freshness.
+          if [ "$(git ls-remote origin refs/heads/main | cut -f1)" != "$SOURCE_SHA" ]; then
+            echo "::notice::main moved past $SOURCE_SHA; the newer run promotes"
+            exit 0
+          fi
+          git commit -q -m "deploy: promote $SOURCE_SHA" -m "Image: $IMAGE"
+          git push -q origin HEAD:refs/heads/deploy
+          echo "::notice::branch deploy now pins $IMAGE from $SOURCE_SHA"

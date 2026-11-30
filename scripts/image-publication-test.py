@@ -298,5 +298,136 @@ class PublicationTests(unittest.TestCase):
                         self.assertFalse(artifact.exists())
 
 
+WORKFLOW = DIRECTORY.parent / ".github/workflows/publish-image.yml"
+COMPOSE = (DIRECTORY.parent / "deploy/compose.yaml").read_text()
+DIGEST_A = PUB.IMAGE + "@sha256:" + "a" * 64
+DIGEST_B = PUB.IMAGE + "@sha256:" + "b" * 64
+HERMETIC_GIT = {"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
+
+
+def promote_job():
+    text = WORKFLOW.read_text()
+    return text[text.index("\n  promote:\n"):]
+
+
+def promote_script():
+    # Run the workflow's own inline step, not a copy of it.
+    lines = promote_job().splitlines()
+    start = lines.index("        run: |", lines.index("      - name: Promote verified digest to deploy branch")) + 1
+    body = []
+    for line in lines[start:]:
+        if line and not line.startswith(" " * 10):
+            break
+        body.append(line[10:])
+    return "\n".join(body) + "\n"
+
+
+class PromotionTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.origin, self.work = self.root / "origin.git", self.root / "work"
+        subprocess.check_call(["git", "init", "-q", "--bare", "-b", "main", str(self.origin)], env=os.environ | HERMETIC_GIT)
+        subprocess.check_call(["git", "init", "-q", "-b", "main", str(self.work)], env=os.environ | HERMETIC_GIT)
+        self.git("remote", "add", "origin", str(self.origin))
+        (self.work / "deploy").mkdir()
+        (self.work / "deploy/compose.yaml").write_text(COMPOSE)
+        self.git("add", "deploy/compose.yaml")
+        self.merge("A")
+
+    def git(self, *args, cwd=None):
+        return subprocess.check_output(["git", "-C", str(cwd or self.work), "-c", "user.name=Synthetic",
+                                        "-c", "user.email=synthetic@example.invalid", *args],
+                                       env=os.environ | HERMETIC_GIT, stderr=subprocess.DEVNULL).decode().strip()
+
+    def merge(self, message):
+        self.git("commit", "-q", "--allow-empty", "-m", message)
+        self.git("push", "-q", "origin", "HEAD:refs/heads/main")
+        return self.git("rev-parse", "HEAD")
+
+    def promote(self, image, sha):
+        runner = Path(tempfile.mkdtemp(dir=self.root))
+        env = os.environ | HERMETIC_GIT | {"IMAGE": image, "SOURCE_SHA": sha, "GITHUB_TOKEN": SYNTHETIC_TOKEN,
+                                           "REMOTE": str(self.origin), "RUNNER_TEMP": str(runner)}
+        return subprocess.run(["bash", "-c", promote_script()], env=env, capture_output=True, text=True)
+
+    def deploy_tip(self):
+        return self.git("ls-remote", "origin", "refs/heads/deploy")
+
+    def deployed(self):
+        return self.git("show", "refs/heads/deploy:deploy/compose.yaml", cwd=self.origin) + "\n"
+
+    def test_first_promotion_creates_deploy_and_changes_only_the_image_line(self):
+        sha = self.git("rev-parse", "HEAD")
+        result = self.promote(DIGEST_A, sha)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        source, deployed = COMPOSE.splitlines(), self.deployed().splitlines()
+        self.assertEqual(len(source), len(deployed))
+        changed = [i for i, (a, b) in enumerate(zip(source, deployed)) if a != b]
+        self.assertEqual(changed, [source.index("    image: ${CHEKKY_IMAGE:?set a reviewed registry image with sha256 digest}")])
+        self.assertEqual(deployed[changed[0]], "    image: " + DIGEST_A)
+        self.assertIn(sha, self.git("log", "-1", "--format=%B", "refs/heads/deploy", cwd=self.origin))
+        self.assertNotIn(SYNTHETIC_TOKEN, self.git("log", "-p", "refs/heads/deploy", cwd=self.origin))
+        tip = self.deploy_tip()
+        result = self.promote(DIGEST_A, sha)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("already pins", result.stdout)
+        self.assertEqual(self.deploy_tip(), tip)
+
+    def test_stale_run_does_not_move_deploy(self):
+        a = self.git("rev-parse", "HEAD")
+        b = self.merge("B")
+        result = self.promote(DIGEST_B, b)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        tip = self.deploy_tip()
+        rerun = self.promote(DIGEST_A, a)
+        self.assertEqual(rerun.returncode, 0, rerun.stderr)
+        self.assertIn("main moved past", rerun.stdout)
+        self.assertEqual(self.deploy_tip(), tip)
+        self.assertIn("    image: " + DIGEST_B + "\n", self.deployed())
+
+    def test_hold_on_deploy_skips_promotion(self):
+        self.assertEqual(self.promote(DIGEST_A, self.git("rev-parse", "HEAD")).returncode, 0)
+        self.git("fetch", "-q", "origin", "deploy")
+        self.git("checkout", "-q", "-b", "deploy", "FETCH_HEAD")
+        (self.work / "deploy/HOLD").write_text("rollback held\n")
+        self.git("add", "deploy/HOLD")
+        self.git("commit", "-q", "-m", "hold")
+        self.git("push", "-q", "origin", "deploy")
+        tip = self.deploy_tip()
+        self.git("checkout", "-q", "main")
+        result = self.promote(DIGEST_B, self.merge("B"))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("deploy/HOLD", result.stdout)
+        self.assertEqual(self.deploy_tip(), tip)
+        self.assertIn("    image: " + DIGEST_A + "\n", self.deployed())
+
+    def test_digest_grammar_fails_without_echo_or_push(self):
+        valid = PUB.IMAGE + "@sha256:" + "c" * 64
+        for bad in ("", "null", PUB.IMAGE + ":latest", PUB.IMAGE + ":" + "c" * 40,
+                    PUB.IMAGE + "@sha256:" + "C" * 64, PUB.IMAGE + "@sha256:" + "c" * 63, valid + "c",
+                    valid + "\n", valid + "\nother=value", " " + valid, "evil.example/korjavin/chekky@sha256:" + "c" * 64,
+                    "ghcrXio/korjavin/chekky@sha256:" + "c" * 64, PUB.IMAGE + "x@sha256:" + "c" * 64,
+                    valid + "#x", PUB.IMAGE + "@sha512:" + "c" * 64):
+            with self.subTest(bad=bad):
+                result = self.promote(bad, self.git("rev-parse", "HEAD"))
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("not a ghcr.io/korjavin/chekky@sha256 digest reference", result.stdout)
+                if bad.strip():
+                    self.assertNotIn(bad.strip(), result.stdout + result.stderr)
+                self.assertEqual(self.deploy_tip(), "")
+
+    def test_workflow_scopes_promotion(self):
+        text, job = WORKFLOW.read_text(), promote_job()
+        self.assertIn("\npermissions:\n  contents: read\n", text)
+        self.assertEqual(text.count("contents: write"), 1)
+        self.assertIn("    permissions:\n      contents: write\n    steps:", job)
+        self.assertIn("    needs: publish\n    if: github.event_name == 'push' &&", job)
+        self.assertIn("image: ${{ steps.digest.outputs.image }}", text)
+        for forbidden in ("--force", "+HEAD", "python", "scripts/", "actions/checkout", "workflow_dispatch", "inputs."):
+            self.assertNotIn(forbidden, job)
+
+
 if __name__ == "__main__":
     unittest.main()
