@@ -108,6 +108,18 @@ class PublicationTests(unittest.TestCase):
             self.assertEqual(json.loads((Path(env["DOCKER_CONFIG"]) / "config.json").read_text()),
                              {"credHelpers": {"ghcr.io": "chekky-publication"}})
 
+    def test_helper_actor_allows_bot_suffix_only(self):
+        with tempfile.TemporaryDirectory() as temp:
+            env = PUB.docker_auth(Path(temp))
+            helper = Path(temp) / "bin/docker-credential-chekky-publication"
+            for actor, ok in (("synthetic-app[bot]", True), ("a b", False), ("x[bot]y", False),
+                              ("[bot]", False), ("", False), ("x[bot][bot]", False)):
+                result = subprocess.run([str(helper), "get"], input=b"ghcr.io", capture_output=True,
+                                        env=env | {"GITHUB_ACTOR": actor, "GITHUB_TOKEN": SYNTHETIC_TOKEN})
+                self.assertEqual(result.returncode == 0, ok, actor)
+                if ok:
+                    self.assertEqual(json.loads(result.stdout)["Username"], actor)
+
     def test_reject_wrong_revision_identity_entrypoint_platform(self):
         self.assertEqual(PUB.inspect_config(config(), SYNTHETIC_SHA), CONFIG_ID)
         for field, value in (("Architecture", "arm64"), ("Os", "windows")):
