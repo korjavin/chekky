@@ -16,6 +16,7 @@ permissions:
 concurrency:
   group: reviewed-image-publication
   cancel-in-progress: false
+  queue: max # default keeps one pending run, so a third trigger would drop a merge's publication
 
 jobs:
   publish:

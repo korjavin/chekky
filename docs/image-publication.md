@@ -6,9 +6,11 @@ Docker build caches on the production target. This workflow needs no production
 credentials, private receipts, bot access, or Portainer access.
 
 Publication has two stages. First, merge the independently reviewed, CI-green
-publisher code into **main**, keeping .19 in progress. A new dispatch workflow
-must exist on the default branch before normal dispatch. Then dispatch a real
-publication run, verify its artifact and registry bytes, and retain the proof.
+publisher code into **main**, keeping .19 in progress. The workflow must exist
+on the default branch before it can run. That merge's own push run (find it with
+`gh run list --workflow publish-image.yml --event push`) is the first publication;
+for an older reviewed SHA, dispatch instead. Verify the run's artifact and
+registry bytes, and retain the proof.
 Until that succeeds, the publisher has code validation only, not publishing
 proof. An early .19 proof image is **not the launch image**: ck-00h.15 must
 dispatch again after .7 and all final runtime dependencies merge, using that
@@ -23,7 +25,7 @@ Two triggers exist, both only on `main`; any other event or ref is refused.
   with no human action. The source SHA is the pushed head (`github.sha`), and the
   artifact's `event` is `push`. Review and CI are the merge gate here, so there is
   no separate operator confirmation. Runs queue one at a time and are never
-  cancelled, so two quick merges both publish.
+  cancelled (`queue: max`, at most 100 pending), so quick merges all publish.
 - **Manual dispatch:** republish an older reviewed main commit, as described below.
   The artifact's `event` is `workflow_dispatch`.
 
