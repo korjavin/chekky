@@ -746,14 +746,20 @@ Because the operator may be in the same group, a saved photo or PDF whose
 selected extraction job (current policy version) is parked for `auth` or
 `config` gets one quoted reply: `Чек сохранён, но распознавание сейчас
 недоступно. Владельцу бота нужно проверить настройки.` Eligibility is the
-job's state and reason, not a result. Its ledger key `output-parked-v1:<source>`
-is per source, independent of attempt, wording, result and album state, with
-no result reference; the first stored intent is kept. It is never a historical
-reply identity and never on the `output-pdf-v1` chain, so the later recognition
+job's state and reason, not a result. It is a plain `output-v1` row over its
+action alone (source, target and fixed text; no result reference), so it is
+independent of attempt, result and album state, and an older image can still
+validate a queued row on rollback: there it is merely not current and deferred.
+The text is part of that identity, so a future wording must look up the old
+one as a historical reply instead of resending. It is never a historical reply
+identity and never on the `output-pdf-v1` chain, so the later recognition
 reply is its own notification. Retrying jobs, other park reasons and archive
 jobs stay quiet; reactions and album state are unchanged. A queued notice is
 dropped once the job is no longer parked. Attempted-text suppression applies:
 at most one attempt per source, ever, and a failed preflight consumes it.
+Known limit: a pass that sees the job briefly re-armed at startup defers a
+still-queued notice by the usual 24 hours for obsolete intents, even if the job
+parks again at once; the notice is late, never duplicated.
 
 Fatal diagnostics include a fixed loop name and preserve canonical safe
 poller/storage causes (including protocol, intent conflict and ledger failure).

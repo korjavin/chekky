@@ -25,8 +25,6 @@ type intentPayload struct {
 	AlbumState string  `json:",omitempty"`
 	After      []int64 `json:",omitempty"`
 	PDFUpgrade string  `json:",omitempty"`
-	// Notice marks the auth/config-park notice, keyed per source only.
-	Notice bool `json:",omitempty"`
 }
 type planned struct {
 	payload    intentPayload
@@ -41,10 +39,6 @@ func identity(v any) string {
 	return hex.EncodeToString(h[:])
 }
 func stable(p intentPayload) string {
-	// One notice per source, independent of attempt, wording, result and album.
-	if p.Notice {
-		return "output-parked-v1:" + p.Action.SourceID
-	}
 	if p.PDFUpgrade != "" && p.Action.Kind == notifications.Reply {
 		return "output-pdf-v1:" + p.PDFUpgrade
 	}
@@ -211,16 +205,6 @@ func (r *Runtime) ensure(ctx context.Context, p planned) (storage.Notification, 
 		return storage.Notification{}, ErrRuntime
 	}
 	a := p.payload.Action
-	// The first notice intent for a source stays; a later wording never rewrites it.
-	if p.payload.Notice {
-		old, err := r.Store.NotificationByKey(ctx, stable(p.payload))
-		if err != nil {
-			return storage.Notification{}, err
-		}
-		if old != nil {
-			return *old, nil
-		}
-	}
 	// A PDF upgrade is one semantic outcome chain. Keep its first immutable
 	// payload and attempt budget even if a later formatter proposes new words.
 	// The unique stable key also arbitrates concurrent planners without a reset.
@@ -312,9 +296,10 @@ func (r *Runtime) desired(ctx context.Context) (map[string]planned, error) {
 	seen := make(map[string]bool)
 	add := func(p planned) error {
 		if notice(p.payload.Action) {
-			// Never the PDF upgrade chain or a historical lookup: those belong to
-			// the later recognition outcome.
-			p.payload.Notice, p.historical = true, nil
+			// A plain output-v1 {Action} row, so an older image can still validate
+			// it. Never the PDF upgrade chain or a photo historical lookup: those
+			// belong to the later recognition outcome.
+			p.historical = nil
 		} else if p.payload.Action.Kind == notifications.Reply {
 			s, err := r.Store.Source(ctx, p.sourceID)
 			if err != nil {
@@ -615,10 +600,6 @@ func (r *Runtime) currentIntent(ctx context.Context, p intentPayload, s contract
 	}
 	for _, a := range notifications.Plan(ss, rs, nil) {
 		if p.PDFUpgrade != "" && p.PDFUpgrade == pdfUpgrade(s) && a.Kind == notifications.Reply && a.SourceID == p.Action.SourceID && a.ResultID == p.Action.ResultID && a.ChatID == p.Action.ChatID && a.MessageID == p.Action.MessageID {
-			return true, nil
-		}
-		// A queued notice is current only while the park is (any wording).
-		if p.Notice && notice(a) && a.SourceID == p.Action.SourceID && a.ChatID == p.Action.ChatID && a.MessageID == p.Action.MessageID {
 			return true, nil
 		}
 		if a.ID == p.Action.ID {

@@ -21,7 +21,8 @@ const (
 	StoredEmoji    = "✍" // exact Bot API emoji, without variation selector
 	ExtractedEmoji = "👍"
 	// UnavailableText is the one fixed notice for ResultUnavailable: no reason,
-	// provider, job or receipt detail.
+	// provider, job or receipt detail. The text is part of its ledger identity:
+	// a new wording must look up this one as a historical reply, never resend.
 	UnavailableText = "Чек сохранён, но распознавание сейчас недоступно. Владельцу бота нужно проверить настройки."
 )
 

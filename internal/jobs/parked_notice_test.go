@@ -22,7 +22,16 @@ func (h *harness) notices() int {
 		var p intentPayload
 		must(h.t, json.Unmarshal(x.Intent.Payload, &p))
 		if p.Action.Text == notifications.UnavailableText {
-			if !p.Notice || x.Intent.ResultAttemptID != nil || p.PDFUpgrade != "" || x.Intent.StableKey != "output-parked-v1:"+p.Action.SourceID {
+			// The previous image validates every due row as output-v1 over exactly
+			// these fields; anything else would stop its output loop on rollback.
+			var old struct {
+				Action     notifications.Action
+				AlbumState string  `json:",omitempty"`
+				After      []int64 `json:",omitempty"`
+				PDFUpgrade string  `json:",omitempty"`
+			}
+			must(h.t, json.Unmarshal(x.Intent.Payload, &old))
+			if x.Intent.ResultAttemptID != nil || old.PDFUpgrade != "" || old.AlbumState != "" || x.Intent.StableKey != "output-v1:"+identity(old) {
 				h.t.Fatal("park notice has the wrong identity")
 			}
 			n++
