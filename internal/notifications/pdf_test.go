@@ -14,6 +14,7 @@ func TestPDFNotificationsKeepKindAndAcceptedResultPolicy(t *testing.T) {
 	}{
 		{"pending", ResultPending, nil, "", StoredEmoji},
 		{"operator", ResultOperator, func(r *ResultInput) { r.Total = ptr("12.30") }, "", StoredEmoji},
+		{"unavailable", ResultUnavailable, func(r *ResultInput) { r.Total = ptr("12.30") }, UnavailableText, StoredEmoji},
 		{"empty", ResultEmpty, nil, "PDF сохранён, но прочитать данные чека не удалось. Пришлите фото чека.", StoredEmoji},
 		{"currency_only", ResultPartial, func(r *ResultInput) { r.Currency = ptr("EUR") }, "", StoredEmoji},
 		{"null", ResultPartial, nil, "", StoredEmoji},
@@ -37,6 +38,31 @@ func TestPDFNotificationsKeepKindAndAcceptedResultPolicy(t *testing.T) {
 				t.Fatal("native PDF used historical deferred/photo reply")
 			}
 		})
+	}
+}
+
+func TestUnavailableNoticeIsFixedCurrentOnlyAndNeverSuccess(t *testing.T) {
+	s, r := sourceInput(), resultInput()
+	r.State, r.Durable, r.ID = ResultUnavailable, false, ""
+	ss, rs := NewSourceSnapshot(s), NewResultSnapshot(r)
+	a := Plan(ss, rs, nil)
+	if textOf(a) != UnavailableText || emojiOf(a) != StoredEmoji || len(HistoricalReplies(ss, rs)) != 0 {
+		t.Fatal("wrong park notice plan")
+	}
+	for _, x := range a {
+		if !x.Valid() || x.ResultID != "" {
+			t.Fatal("park notice invalid or bound to a result")
+		}
+	}
+	for _, change := range []func(*SourceInput){
+		func(s *SourceInput) { s.Kind = Unsupported },
+		func(s *SourceInput) { s.Capture = CapturePending },
+	} {
+		s := sourceInput()
+		change(&s)
+		if textOf(Plan(NewSourceSnapshot(s), rs, nil)) == UnavailableText {
+			t.Fatal("park notice for an unsaved or unsupported source")
+		}
 	}
 }
 

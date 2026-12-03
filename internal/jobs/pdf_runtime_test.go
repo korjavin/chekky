@@ -66,15 +66,20 @@ func TestPDFProviderFailuresRemainOperatorOnly(t *testing.T) {
 			if record == nil || record.Result.PDFRejection != nil || record.Result.Useful() || record.Result.Provenance.Document == nil || !record.Result.Provenance.Document.WholeOriginalIncluded {
 				t.Fatal("operator failure became document guidance")
 			}
+			// Only an auth/config park gets the fixed, content-free notice.
+			notices := 0
+			if tc.reason == storage.ReasonAuth || tc.reason == storage.ReasonConfig {
+				notices = 1
+			}
 			must(t, h.r.PlanOutput(ctx))
-			if len(h.texts()) != 0 {
+			if len(h.texts()) != notices || h.notices() != notices {
 				t.Fatal("operator failure blamed PDF")
 			}
 			h.restart()
 			h.advance(time.Hour)
 			must(t, h.r.Reconcile(ctx))
 			must(t, h.r.PlanOutput(ctx))
-			if len(h.texts()) != 0 {
+			if len(h.texts()) != notices || h.notices() != notices {
 				t.Fatal("restart invented deferred guidance")
 			}
 			h.provider = nil

@@ -438,7 +438,7 @@ func TestCommittedOutcomeMapping(t *testing.T) {
 		{"empty", `{"complete":true,"merchant":null,"date":null,"total":null,"currency":null,"rows":[]}`, 200, false, true, storage.JobDone},
 		{"nonuseful_partial", `{"complete":false,"merchant":null,"date":null,"total":null,"currency":null,"rows":[]}`, 200, false, false, storage.JobRetry},
 		{"provider", `{}`, 503, false, false, storage.JobRetry},
-		{"auth", `{}`, 401, false, false, storage.JobParked},
+		{"auth", `{}`, 401, false, true, storage.JobParked}, // the fixed park notice
 		{"pdf", `{"complete":false,"merchant":"Synthetic","date":null,"total":null,"currency":null,"rows":[]}`, 200, true, true, storage.JobDone},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

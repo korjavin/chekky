@@ -80,6 +80,9 @@ const (
 	// ResultOperator includes provider/auth/outage/refusal/truncation failures.
 	// Such failures never invite the user to take a better photo.
 	ResultOperator ResultState = "operator"
+	// ResultUnavailable: the selected extraction job is parked for auth/config
+	// and has no result. It gets one fixed, content-free notice and no success.
+	ResultUnavailable ResultState = "unavailable"
 )
 
 // RowInput counts only accepted rows with a nonempty visible name. Values such
