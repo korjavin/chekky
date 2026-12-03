@@ -64,6 +64,11 @@ func TestUnavailableNoticeIsFixedCurrentOnlyAndNeverSuccess(t *testing.T) {
 			t.Fatal("park notice for an unsaved or unsupported source")
 		}
 	}
+	foreign := r
+	foreign.SourceID = "s2"
+	if textOf(Plan(ss, NewResultSnapshot(foreign), nil)) != "" {
+		t.Fatal("park notice from another source's result")
+	}
 }
 
 func TestPDFTypedRejectionMappingAndQuietInvalidSnapshots(t *testing.T) {

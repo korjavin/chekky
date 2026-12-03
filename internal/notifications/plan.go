@@ -302,7 +302,7 @@ func receiptReplyText(s SourceSnapshot, r ResultSnapshot, format replyFormat) st
 	}
 	// Current format only: the notice is never a historical reply identity.
 	if r.state == ResultUnavailable {
-		if format == currentItems && (s.data.Kind == Photo || s.data.Kind == PDF) {
+		if format == currentItems && r.sourceID == s.data.ID && (s.data.Kind == Photo || s.data.Kind == PDF) {
 			return UnavailableText
 		}
 		return ""
