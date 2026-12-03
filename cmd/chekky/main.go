@@ -145,6 +145,13 @@ func runMode(ctx context.Context, getenv func(string) string, out io.Writer, fac
 	if runtime.Interpreter == nil {
 		return jobs.ErrRuntime
 	}
+	rearmed, err := runtime.RearmParked(ctx)
+	if err != nil {
+		return errors.New("startup re-arm of parked extraction jobs failed")
+	}
+	if _, err := fmt.Fprintf(sharedOut, "Startup re-arm: %d parked extraction job(s) scheduled.\n", rearmed); err != nil {
+		return fmt.Errorf("write startup status failed")
+	}
 	// All workers wait for original and capture recovery to settle on startup.
 	poller := &telegram.Poller{Ingress: &telegram.Ingress{Gate: cfg, Store: db, BotUserID: botID}, Blobs: blobs, API: clients.api, Operator: sharedOut}
 	if err = poller.CapturePending(ctx); err == nil {

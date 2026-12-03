@@ -153,6 +153,33 @@ func (r *Runtime) Reconcile(ctx context.Context) error {
 	return nil
 }
 
+// RearmParked runs once per process start, before the workers: it re-arms
+// auth/config-parked extraction jobs the worker would still run, through the
+// same Store.RecoverJob transition as -recover-job. A start is the trigger,
+// not evidence that credentials were repaired.
+func (r *Runtime) RearmParked(ctx context.Context) (int, error) {
+	parked, err := r.Store.CredentialParkedExtractions(ctx)
+	if err != nil {
+		return 0, err
+	}
+	n := 0
+	for _, j := range parked {
+		s, err := r.Store.Source(ctx, j.SourceID)
+		if err != nil {
+			return n, err
+		}
+		// Same checks as WorkOne: otherwise the job would just park again.
+		if !r.authorized(s) || !policyFor(s).eligible(s, j) {
+			continue
+		}
+		if err := r.Store.RecoverJob(ctx, j.ID, r.now()); err != nil {
+			return n, err
+		}
+		n++
+	}
+	return n, nil
+}
+
 // Run owns bounded loops and waits for all cancellation/cleanup before returning.
 // Poll is the single existing Poller.Run, with settled capture callbacks wired
 // by the entrypoint. No output/provider operation runs on its capture path.

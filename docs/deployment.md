@@ -190,6 +190,14 @@ for validation in a controlled shell; plain `config` prints expanded secrets.
 Do not start until the reviewed merged runtime, external disk checks, private R2 setup,
 image publication/pull and the owner's correct target selection all pass.
 
+**Repairing a rejected Anthropic key or model setting:** fix the value in the
+Portainer Stack Environment, then redeploy/restart the stack; scans that waited
+during the outage are read. Each start retries authorized extraction jobs parked
+for auth/config once (the log line `Startup re-arm: N parked extraction job(s)
+scheduled.`); a key that is still wrong parks them again until the next start.
+R2 archive jobs and other parked jobs still need `chekky -recover-job <job-ID>`
+(see the technical doc's operator recovery).
+
 ## Rollout verification (ck-00h.15, not performed here)
 
 1. Confirm the image digest and effective UID, read-only root, one process, one
