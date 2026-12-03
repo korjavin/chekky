@@ -727,6 +727,18 @@ lease reclamation preserves the explicit recovery reason so repaired credentials
 can be used without another manual command. A persisted result for that claim
 consumes this override; its normal retry/park policy and attempt budget apply.
 
+Credentials and configuration reach the process only through the stack
+environment, so every normal start (never `-recover-job` mode) re-arms, once and
+before the workers run, each extraction job parked for `auth` or `config` whose
+source is in the current authorized scope and whose version the worker would
+still run (`Runtime.RearmParked`). It is the same `Store.RecoverJob` transition:
+attempts, budgets and attempted text are kept. Archive jobs and every other park
+reason (evidence, scope revocation, exhausted retries, timeouts) still need
+`-recover-job`. A start is the trigger, not evidence the credential was repaired:
+an unrelated redeploy grants the same single retry, a still-broken key parks the
+job for `auth` again after one call, and at the attempt cap a timeout parks it at
+once. Startup prints only a content-free count of re-armed jobs.
+
 Fatal diagnostics include a fixed loop name and preserve canonical safe
 poller/storage causes (including protocol, intent conflict and ledger failure).
 Unknown raw errors and wrappers are redacted rather than printed.

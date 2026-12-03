@@ -478,6 +478,25 @@ func (s *Store) RecoverJob(ctx context.Context, id int64, now time.Time) error {
 	}
 	return safeLedger(ctx, tx.Commit())
 }
+
+// CredentialParkedExtractions lists extraction jobs parked for auth or config,
+// the only parks a stack-environment repair can clear. Archive parks are excluded.
+func (s *Store) CredentialParkedExtractions(ctx context.Context) ([]Job, error) {
+	rows, e := s.db.QueryContext(ctx, `SELECT `+jobColumns+` FROM work_jobs WHERE state='parked' AND kind='extraction' AND reason IN ('auth','config') ORDER BY id`)
+	if e != nil {
+		return nil, safeLedger(ctx, e)
+	}
+	defer rows.Close()
+	var jobs []Job
+	for rows.Next() {
+		j, e := scanJob(rows)
+		if e != nil {
+			return nil, safeLedger(ctx, e)
+		}
+		jobs = append(jobs, j)
+	}
+	return jobs, safeLedger(ctx, rows.Err())
+}
 func (s *Store) ReclaimExpired(ctx context.Context, now time.Time) (int64, error) {
 	if !validWorkTime(now) {
 		return 0, ErrWorkInvalid

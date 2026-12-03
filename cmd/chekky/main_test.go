@@ -358,19 +358,43 @@ func TestExplicitRecoveryUsesLedgerAndExitsBeforePolling(t *testing.T) {
 	if err := db.ParkJob(ctx, *c, storage.ReasonAuth, now); err != nil {
 		t.Fatal(err)
 	}
+	extraction, err := db.ClaimDue(ctx, now, now.Add(time.Minute), []storage.JobKind{storage.ExtractionJob})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.ParkJob(ctx, *extraction, storage.ReasonAuth, now); err != nil {
+		t.Fatal(err)
+	}
 	db.Close()
 	env := packagingEnv(dir)
-	if err := runMode(ctx, func(k string) string { return env[k] }, io.Discard, func(func(string) string) (services, error) { return services{api: capturePanicAPI{}}, nil }, c.Job.ID); err != nil {
+	var out bytes.Buffer
+	if err := runMode(ctx, func(k string) string { return env[k] }, &out, func(func(string) string) (services, error) { return services{api: capturePanicAPI{}}, nil }, c.Job.ID); err != nil {
 		t.Fatal(err)
 	}
 	db, err = storage.Open(ctx, dir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer db.Close()
 	j, err := db.Job(ctx, c.Job.ID)
 	if err != nil || j.State != storage.JobRetry || j.Reason != storage.ReasonOperatorRecovery {
 		t.Fatal("recovery did not use durable job API")
+	}
+	j, err = db.Job(ctx, extraction.Job.ID)
+	if err != nil || j.State != storage.JobParked || strings.Contains(out.String(), "re-arm") {
+		t.Fatal("explicit recovery ran the startup re-arm pass")
+	}
+	db.Close()
+
+	// A normal start re-arms the auth-parked extraction job once.
+	out.Reset()
+	runCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	started := false
+	if err := runWithAPI(runCtx, func(k string) string { return env[k] }, &out, func(string) telegram.API { return startupAPI{cancel, &started} }); err != nil || !started {
+		t.Fatalf("normal start failed: %v", err)
+	}
+	if !strings.Contains(out.String(), "Startup re-arm: 1 parked extraction job(s) scheduled.") {
+		t.Fatalf("startup re-arm missing: %q", out.String())
 	}
 }
 
