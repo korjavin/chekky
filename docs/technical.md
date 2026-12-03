@@ -627,8 +627,10 @@ rows read, never completeness; no line-total arithmetic is done. The previous
 count/majority-category wording is a frozen historical format: photo receipts
 already attempted in it (sent or unconfirmed) get no new reply, and PDFs keep
 their text-independent `output-pdf-v1` outcome. A valid
-completed empty result asks for a photo. Provider/auth/quota/refusal/truncation
-failures stay operator-only and never blame the original. Unsupported
+completed empty result asks for a photo. Provider/quota/refusal/truncation
+failures stay operator-only and never blame the original. The one exception is
+a credential park (below): it gets one fixed notice that the receipt is saved
+and the bot owner must check settings, never a reason or detail. Unsupported
 image/size/dimension limits get truthful saved-but-unsupported replies without
 discarding originals. No renderer, preprocessing, tiling or alternate provider runs.
 The dedicated group has no non-receipt classifier or silent discard.
@@ -673,7 +675,8 @@ guidance requires unsupported + nonretryable Failure + no useful fields + matchi
 document provenance + PDFRejection. V1 emits only local request-size rejection;
 page/context/invalid/encrypted enums are reserved. Fixed local dispatch for those
 enums does not detect provider errors. Generic 400/413, auth, configuration,
-network, refusal, truncation and programmer/provenance errors stay operator-only.
+network, refusal, truncation and programmer/provenance errors stay operator-only
+(an auth/config park adds only the fixed credential-park notice).
 No derived currency or spend creates usefulness.
 
 The saved-PDF upgrade explicitly permits one new quoted recognition outcome
@@ -738,6 +741,25 @@ reason (evidence, scope revocation, exhausted retries, timeouts) still need
 an unrelated redeploy grants the same single retry, a still-broken key parks the
 job for `auth` again after one call, and at the attempt cap a timeout parks it at
 once. Startup prints only a content-free count of re-armed jobs.
+
+Because the operator may be in the same group, a saved photo or PDF whose
+selected extraction job (current policy version) is parked for `auth` or
+`config` gets one quoted reply: `Чек сохранён, но распознавание сейчас
+недоступно. Владельцу бота нужно проверить настройки.` Eligibility is the
+job's state and reason, not a result. It is a plain `output-v1` row over its
+action alone (source, target and fixed text; no result reference), so it is
+independent of attempt, result and album state, and an older image can still
+validate a queued row on rollback: there it is merely not current and deferred.
+The text is part of that identity, so a future wording must look up the old
+one as a historical reply instead of resending. It is never a historical reply
+identity and never on the `output-pdf-v1` chain, so the later recognition
+reply is its own notification. Retrying jobs, other park reasons and archive
+jobs stay quiet; reactions and album state are unchanged. A queued notice is
+dropped once the job is no longer parked. Attempted-text suppression applies:
+at most one attempt per source, ever, and a failed preflight consumes it.
+Known limit: a pass that sees the job briefly re-armed at startup defers a
+still-queued notice by the usual 24 hours for obsolete intents, even if the job
+parks again at once; the notice is late, never duplicated.
 
 Fatal diagnostics include a fixed loop name and preserve canonical safe
 poller/storage causes (including protocol, intent conflict and ledger failure).

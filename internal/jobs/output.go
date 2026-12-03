@@ -85,10 +85,14 @@ func (r *Runtime) snapshots(ctx context.Context, w storage.SourceWorkSnapshot, e
 	ri := notifications.ResultInput{SourceID: si.ID, State: notifications.ResultPending}
 	var resultID *int64
 	var evidence string
+	unavailable := false
 	for _, j := range w.Jobs {
 		if j.Kind != storage.ExtractionJob || j.Version != policy.version() {
 			continue
 		}
+		// Eligibility is the selected job's park, not a result; evidence (and so
+		// the album reaction state) is unchanged.
+		unavailable = j.State == storage.JobParked && (j.Reason == storage.ReasonAuth || j.Reason == storage.ReasonConfig)
 		record, err := r.Store.JobReceiptResult(ctx, j.ID)
 		if err != nil {
 			return notifications.SourceSnapshot{}, notifications.ResultSnapshot{}, nil, "", err
@@ -127,6 +131,9 @@ func (r *Runtime) snapshots(ctx context.Context, w storage.SourceWorkSnapshot, e
 		}
 		evidence += ":done"
 		break
+	}
+	if unavailable {
+		ri.State = notifications.ResultUnavailable
 	}
 	if policy.pdf && s.MediaGroupID != nil && *s.MediaGroupID != "" && !notifications.HasUsefulData(notifications.NewSourceSnapshot(si), notifications.NewResultSnapshot(ri)) {
 		// Preserve the old album acknowledgment identity while the upgrade is
@@ -288,7 +295,12 @@ func (r *Runtime) desired(ctx context.Context) (map[string]planned, error) {
 	out := make(map[string]planned)
 	seen := make(map[string]bool)
 	add := func(p planned) error {
-		if p.payload.Action.Kind == notifications.Reply {
+		if notice(p.payload.Action) {
+			// A plain output-v1 {Action} row, so an older image can still validate
+			// it. Never the PDF upgrade chain or a photo historical lookup: those
+			// belong to the later recognition outcome.
+			p.historical = nil
+		} else if p.payload.Action.Kind == notifications.Reply {
 			s, err := r.Store.Source(ctx, p.sourceID)
 			if err != nil {
 				return err
@@ -403,6 +415,9 @@ func (r *Runtime) desired(ctx context.Context) (map[string]planned, error) {
 		}
 	}
 	return out, nil
+}
+func notice(a notifications.Action) bool {
+	return a.Kind == notifications.Reply && a.Text == notifications.UnavailableText
 }
 func resultReference(a notifications.Action, id *int64) *int64 {
 	if a.ResultID == "" {

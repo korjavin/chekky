@@ -20,6 +20,10 @@ const (
 	MaxTextRunes   = 480
 	StoredEmoji    = "✍" // exact Bot API emoji, without variation selector
 	ExtractedEmoji = "👍"
+	// UnavailableText is the one fixed notice for ResultUnavailable: no reason,
+	// provider, job or receipt detail. The text is part of its ledger identity:
+	// a new wording must look up this one as a historical reply, never resend.
+	UnavailableText = "Чек сохранён, но распознавание сейчас недоступно. Владельцу бота нужно проверить настройки."
 )
 
 type ActionKind string
@@ -75,7 +79,7 @@ func validSource(s SourceSnapshot) bool {
 }
 
 // Plan never changes its inputs. ResultOperator/pending/undurable results are
-// quiet; a previous durable useful result may be supplied instead of a failed
+// quiet, except ResultUnavailable's fixed notice; a previous durable useful result may be supplied instead of a failed
 // latest attempt. Complete=true is intentionally absent from this contract.
 func Plan(source SourceSnapshot, result ResultSnapshot, album *AlbumSnapshot) []Action {
 	if !validSource(source) {
@@ -295,6 +299,13 @@ func receiptReplyText(s SourceSnapshot, r ResultSnapshot, format replyFormat) st
 		return "Не удалось сохранить файл. Попробуйте отправить его ещё раз."
 	case Captured:
 	default:
+		return ""
+	}
+	// Current format only: the notice is never a historical reply identity.
+	if r.state == ResultUnavailable {
+		if format == currentItems && r.sourceID == s.data.ID && (s.data.Kind == Photo || s.data.Kind == PDF) {
+			return UnavailableText
+		}
 		return ""
 	}
 	if s.data.Kind == PDF {
