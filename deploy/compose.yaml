@@ -2,7 +2,7 @@
 # Portainer Docker Standalone stack only; do not use Swarm's stack deploy.
 services:
   chekky:
-    image: ghcr.io/korjavin/chekky@sha256:ceabc7d5ec0162c8db496d1bbca6fc8c30648db0dc567c0766408e8d1d0956a5
+    image: ghcr.io/korjavin/chekky@sha256:288a5bd3efc89e6f7d2d429b9a84f799ccba3b60f9f2858b604a9dd6a933ecbf
     platform: linux/amd64
     user: "65532:65532"
     scale: 1
