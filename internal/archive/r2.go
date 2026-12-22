@@ -252,6 +252,11 @@ func (r *R2) Archive(ctx context.Context, source contracts.Source, original io.R
 	if getCtx.Err() != nil {
 		return receipt, localError(parent, getCtx, "verify")
 	}
+	// Client.Timeout has its own timer of the same length; under load it can
+	// cut the read before getCtx expires. That is still the internal deadline.
+	if isTimeout(err) || isTimeout(closeErr) {
+		return receipt, &Error{Kind: Retryable, Stage: "verify", contextErr: context.DeadlineExceeded}
+	}
 	if err != nil || closeErr != nil {
 		return receipt, &Error{Kind: Retryable, Stage: "verify"}
 	}
@@ -260,6 +265,11 @@ func (r *R2) Archive(ctx context.Context, source contracts.Source, original io.R
 	}
 	receipt.State, receipt.VerifiedAt = Verified, time.Now().UTC()
 	return receipt, nil
+}
+
+func isTimeout(err error) bool {
+	var netErr net.Error
+	return errors.Is(err, context.DeadlineExceeded) || errors.As(err, &netErr) && netErr.Timeout()
 }
 
 func validHash(hash string) bool {
