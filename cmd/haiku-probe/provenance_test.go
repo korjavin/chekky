@@ -93,7 +93,7 @@ func TestRunProvenanceBeforeCredentialOrInput(t *testing.T) {
 	}
 	t.Setenv("HAIKU_TEST_KV_MARKER", marker)
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
-	err := run(filepath.Join(dir, "missing-manifest.json"), filepath.Join(dir, "evidence"), time.Minute)
+	err := run(filepath.Join(dir, "missing-manifest.json"), filepath.Join(dir, "evidence"), time.Minute, options{mode: "items"})
 	if err == nil || (!strings.HasPrefix(err.Error(), "executable_") && !strings.HasPrefix(err.Error(), "checkout_provenance_")) {
 		t.Fatalf("provenance was not first: %v", err)
 	}
