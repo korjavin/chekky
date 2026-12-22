@@ -298,7 +298,7 @@ func run(path, output string, budget time.Duration, o options) error {
 	// Capture stdout in memory only; never include stderr or the key in errors.
 	keyCtx, keyCancel := context.WithTimeout(ctx, 10*time.Second)
 	defer keyCancel()
-	key, e := exec.CommandContext(keyCtx, "kv", "get", "secrets/chekky/anthropic-api-key").Output()
+	key, e := exec.CommandContext(keyCtx, "kv", "get", "secrets/mouse-clean-28/anthropic-api-key").Output()
 	if e != nil || len(strings.TrimSpace(string(key))) == 0 {
 		return errors.New("stash_credential_unavailable")
 	}
