@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"reflect"
 	"strings"
 	"sync"
@@ -534,6 +535,47 @@ func TestVerificationDeadlineBoundsBodyRead(t *testing.T) {
 			assertKind(t, err, Retryable)
 			assertUnverified(t, receipt)
 			if !errors.Is(err, context.DeadlineExceeded) || receipt.PutOutcome != Created || time.Since(start) > 2*time.Second || len(fake.calls()) != 2 {
+				t.Fatalf("verification deadline lost: %+v %v", receipt, err)
+			}
+		})
+	}
+}
+
+// clientTimeoutError mirrors net/http's unexported error for Client.Timeout
+// firing while a body is read: the client's own timer, not the request context.
+type clientTimeoutError struct{}
+
+func (clientTimeoutError) Error() string     { return "synthetic-secret body read timeout" }
+func (clientTimeoutError) Timeout() bool     { return true }
+func (clientTimeoutError) Temporary() bool   { return true }
+func (clientTimeoutError) Is(err error) bool { return err == context.DeadlineExceeded }
+
+type failingReader struct{ err error }
+
+func (r failingReader) Read([]byte) (int, error) { return 0, r.err }
+
+// Deterministic form of the scheduler race: the client timer wins, so the body
+// read fails with a timeout while every context is still live.
+func TestVerificationBodyTimeoutKeepsDeadline(t *testing.T) {
+	for name, readErr := range map[string]error{"client_timeout": clientTimeoutError{}, "os_deadline": os.ErrDeadlineExceeded} {
+		t.Run(name, func(t *testing.T) {
+			data := []byte("synthetic body timed out by the client timer")
+			r := newR2(testConfig(), roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				if req.Method == "PUT" {
+					return &http.Response{StatusCode: 200, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(""))}, nil
+				}
+				body := io.MultiReader(bytes.NewReader(data[:len(data)/2]), failingReader{readErr})
+				return &http.Response{StatusCode: 200, Header: http.Header{}, Body: io.NopCloser(body), ContentLength: int64(len(data))}, nil
+			}))
+			parent, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			receipt, err := r.Archive(parent, captured(data), bytes.NewReader(data))
+			if parent.Err() != nil {
+				t.Fatal("test requires a still-live caller context")
+			}
+			failure := assertKind(t, err, Retryable)
+			assertUnverified(t, receipt)
+			if !errors.Is(err, context.DeadlineExceeded) || failure.Stage != "verify" || receipt.PutOutcome != Created {
 				t.Fatalf("verification deadline lost: %+v %v", receipt, err)
 			}
 		})
