@@ -372,6 +372,21 @@ func TestReceiptRejectsPredatingReusedAndWrongImageEvidence(t *testing.T) {
 	if _, e = s.FinishReceiptAttempt(ctx, b.ID, r); e == nil || e.Error() != "receipt_original_bytes_mismatch" {
 		t.Fatal("undefined derivatives accepted", e)
 	}
+	// ck-00h.30: a probe-hinted result on the exact original bytes is never stored.
+	c, e := haiku.New(haiku.Options{APIKey: "synthetic-only", Transport: receiptTransport(func(*http.Request) (*http.Response, error) {
+		body, _ := json.Marshal(map[string]any{"id": "synthetic_hinted", "type": "message", "role": "assistant", "model": haiku.Model, "stop_reason": "end_turn", "content": []map[string]string{{"type": "text", "text": `{"complete":true,` + receiptNulls + `,"rows":[` + receiptRow + `]}`}}, "usage": map[string]int{"input_tokens": 100, "output_tokens": 80}})
+		return &http.Response{StatusCode: 200, Header: http.Header{}, Body: io.NopCloser(bytes.NewReader(body))}, nil
+	})})
+	if e != nil {
+		t.Fatal(e)
+	}
+	hinted, _ := c.ProbeExtractReceiptRotationHint(ctx, in)
+	if hinted.ValidateWrite() != nil {
+		t.Fatal("hinted fixture not sealed")
+	}
+	if _, e = s.FinishReceiptAttempt(ctx, b.ID, hinted); e == nil || e.Error() != "receipt_attempt_provenance_mismatch" {
+		t.Fatal("probe-hinted result accepted by production persistence", e)
+	}
 	active, e := s.ActiveReceiptResult(ctx, sourceID)
 	if e != nil || active.Attempt.ID != a.ID {
 		t.Fatal("rejected evidence changed active result", e)

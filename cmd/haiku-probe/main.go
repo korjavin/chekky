@@ -107,9 +107,19 @@ type report struct {
 func main() {
 	manifestPath := flag.String("manifest", "", "existing frozen ten-camera manifest")
 	output := flag.String("output", "", "NEW private output directory outside every git checkout")
+	photos := flag.String("photos", "", "ck-00h.30: private two-photo list (instead of -manifest); runs the 48-call orientation matrix")
 	budget := flag.Duration("budget", 12*time.Minute, "whole run deadline (at most 20m)")
 	flag.Parse()
-	if err := run(*manifestPath, *output, *budget); err != nil {
+	var err error
+	switch {
+	case *photos != "" && *manifestPath != "":
+		err = errors.New("manifest_or_photos_not_both")
+	case *photos != "":
+		err = runPhotos(*photos, *output, *budget)
+	default:
+		err = run(*manifestPath, *output, *budget)
+	}
+	if err != nil {
 		fmt.Fprintln(os.Stderr, "haiku-probe: "+err.Error())
 		os.Exit(1)
 	}
@@ -145,13 +155,8 @@ func privateOutput(path string) (string, error) {
 	if e != nil {
 		return "", errors.New("output_parent_required")
 	}
-	for p := parent; ; p = filepath.Dir(p) {
-		if _, e := os.Lstat(filepath.Join(p, ".git")); e == nil {
-			return "", errors.New("output_inside_checkout")
-		}
-		if p == filepath.Dir(p) {
-			break
-		}
+	if insideCheckout(parent) {
+		return "", errors.New("output_inside_checkout")
 	}
 	abs = filepath.Join(parent, filepath.Base(abs))
 	if e = os.Mkdir(abs, 0700); e != nil {
@@ -159,6 +164,20 @@ func privateOutput(path string) (string, error) {
 	}
 	return abs, nil
 }
+
+// insideCheckout reports whether a symlink-resolved directory or any ancestor
+// holds .git (a directory, or a file for worktrees).
+func insideCheckout(dir string) bool {
+	for p := dir; ; p = filepath.Dir(p) {
+		if _, e := os.Lstat(filepath.Join(p, ".git")); e == nil {
+			return true
+		}
+		if p == filepath.Dir(p) {
+			return false
+		}
+	}
+}
+
 func writePrivate(dir, name string, v any) (string, error) {
 	b, e := json.MarshalIndent(v, "", "  ")
 	if e != nil {
@@ -230,6 +249,31 @@ func prepare(path string) (manifest, []haiku.Input, []byte, error) {
 	}
 	return m, inputs, b, nil
 }
+
+// stashClient reads the key from the team stash into process memory only.
+// The client retains an immutable credential string until process exit;
+// memory-only handling is not a claim of secure memory erasure.
+func stashClient(ctx context.Context, name string) (*haiku.Client, error) {
+	// Capture stdout in memory only; never include stderr or the key in errors.
+	keyCtx, keyCancel := context.WithTimeout(ctx, 10*time.Second)
+	defer keyCancel()
+	key, e := exec.CommandContext(keyCtx, "kv", "get", name).Output()
+	if e != nil || len(strings.TrimSpace(string(key))) == 0 {
+		return nil, errors.New("stash_credential_unavailable")
+	}
+	client, e := haiku.New(haiku.Options{APIKey: strings.TrimSpace(string(key))})
+	if e != nil {
+		return nil, errors.New("credential_invalid")
+	}
+	return client, nil
+}
+
+// stopCodes are scope-exposing auth/request errors; the caller escalates them
+// before changing the contract. No blind repeat calls or silent model fallback.
+func stopCode(f *haiku.Failure) bool {
+	return f != nil && (f.Code == "http_invalid_request" || f.Code == "http_auth" || f.Code == "http_permission" || f.Code == "http_not_found" || f.Code == "http_billing")
+}
+
 func run(path, output string, budget time.Duration) error {
 	if budget < time.Minute || budget > 20*time.Minute {
 		return errors.New("budget_out_of_range")
@@ -248,19 +292,10 @@ func run(path, output string, budget time.Duration) error {
 	if e != nil {
 		return e
 	}
-	// Capture stdout in memory only; never include stderr or the key in errors.
-	keyCtx, keyCancel := context.WithTimeout(ctx, 10*time.Second)
-	defer keyCancel()
-	key, e := exec.CommandContext(keyCtx, "kv", "get", "secrets/chekky/anthropic-api-key").Output()
-	if e != nil || len(strings.TrimSpace(string(key))) == 0 {
-		return errors.New("stash_credential_unavailable")
-	}
-	client, e := haiku.New(haiku.Options{APIKey: strings.TrimSpace(string(key))})
+	client, e := stashClient(ctx, "secrets/chekky/anthropic-api-key") // the historical run's key name
 	if e != nil {
-		return errors.New("credential_invalid")
+		return e
 	}
-	// The client retains an immutable credential string until process exit;
-	// memory-only handling is not a claim of secure memory erasure.
 	r := report{ManifestSHA: hash(manifestBytes), LabelsSHA: m.Annotation.LabelsSHA, AnnotationModel: m.Annotation.Model, AnnotationInstructionsSHA: m.Annotation.InstructionsSHA, FrozenAt: m.FrozenAt, StartedAt: time.Now().UTC(), ReferenceStatus: "provisional_machine_reference_not_certified_accuracy", CategoryAgreement: "unmeasured_no_labels", SpanAgreement: "unmeasured_no_labels", Counts: counts{FailureCodes: map[string]int{}}}
 	r.Build = build
 	r.ExecutableProvenance = provenance
@@ -292,9 +327,7 @@ func run(path, output string, budget time.Duration) error {
 		}
 		r.EvidenceSHA = append(r.EvidenceSHA, h)
 		accumulate(&r.Counts, m.Documents[i], result, callErr)
-		// Stop on scope-exposing auth/request errors; caller escalates them before
-		// changing the contract. No blind repeat calls or silent model fallback.
-		if result.Failure != nil && (result.Failure.Code == "http_invalid_request" || result.Failure.Code == "http_auth" || result.Failure.Code == "http_permission" || result.Failure.Code == "http_not_found" || result.Failure.Code == "http_billing") {
+		if stopCode(result.Failure) {
 			break
 		}
 	}

@@ -75,9 +75,28 @@ func (r ReceiptResult) ValidateWrite() error {
 	return nil
 }
 
-func (c *Client) ExtractReceipt(ctx context.Context, input Input) (out ReceiptResult, err error) {
+func (c *Client) ExtractReceipt(ctx context.Context, input Input) (ReceiptResult, error) {
+	return c.extractReceipt(ctx, input, receiptPrompt, ReceiptPromptVersion)
+}
+
+// ProbeRotationHintPromptVersion marks the ck-00h.30 measurement-only prompt.
+// Production persistence accepts only ReceiptPromptVersion, so a hinted result
+// can never be stored or answered.
+const ProbeRotationHintPromptVersion = "probe-receipt-rotation-hint-v1"
+const probeRotationHint = " The image may be rotated by 90, 180 or 270 degrees; read the text in its true orientation."
+
+// ProbeExtractReceiptRotationHint is for cmd/haiku-probe only: the photo
+// receipt operation with one orientation sentence appended to the prompt.
+func (c *Client) ProbeExtractReceiptRotationHint(ctx context.Context, input Input) (ReceiptResult, error) {
+	if input.Document != nil || input.PreprocessorVersion == PDFOriginalInputVersion {
+		return ReceiptResult{}, errors.New("probe_photo_only")
+	}
+	return c.extractReceipt(ctx, input, receiptPrompt+probeRotationHint, ProbeRotationHintPromptVersion)
+}
+
+func (c *Client) extractReceipt(ctx context.Context, input Input, instruction, pv string) (out ReceiptResult, err error) {
 	out.RejectedHeaders = []RejectedHeader{}
-	instruction, contract, pv, sv := receiptPrompt, receiptSchema(), ReceiptPromptVersion, ReceiptSchemaVersion
+	contract, sv := receiptSchema(), ReceiptSchemaVersion
 	if input.Document != nil || input.PreprocessorVersion == PDFOriginalInputVersion {
 		instruction, contract, pv, sv = pdfReceiptPrompt, pdfReceiptSchema(), PDFReceiptPromptVersion, PDFReceiptSchemaVersion
 	}

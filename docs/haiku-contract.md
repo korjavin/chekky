@@ -436,3 +436,62 @@ rollout and saved-real-PDF/R2/restart evidence remain outstanding in ck-00h.24.
 The separate ck-00h.15 transient-retry evidence gap is not waived by this work.
 Replay, tuning/quality experiments and other deployment qualifications retain
 their own scope.
+
+## Orientation probe, 2026-12-22 (ck-00h.30)
+
+The owner had no frozen ten, so `go run . -photos <private list> -output <new
+private dir> -budget 20m` reads only the owner's two photos: A, which got the
+cannot-read reply, and B. It runs them through the production `ExtractReceipt` path.
+The list names two JPEGs by SHA-256. List and photos must be private (no
+group/other bits) and outside every checkout. The run covers 8 variants
+(current prompt or the probe-only hint, at 0/90/180/270 degrees clockwise) x 2
+photos x 3 repeats, a hard cap of 48 calls in one process. It uses the same
+provenance, output, stash-in-memory and no-retry gates as above.
+Turned copies are re-encoded at JPEG quality 95 with no EXIF, hashed as sent,
+and labelled `probe-rotate-<deg>-v1`. They are checked against the local image
+limits before any call. 0 sends the original bytes. The hint uses its own
+prompt version, `probe-receipt-rotation-hint-v1`; production persistence rejects
+it, and `receiptPrompt`/`haiku-receipt-v1` are unchanged.
+
+The single run at checkout `ba39718` (`verified_go_run_checkout`) made 48 calls,
+with 0 failures and 0 unattempted. Model `claude-haiku-5-5` was requested and
+returned, and every call ended `end_turn`. Usage was 157,752 input and 48,112
+output tokens, about $0.040, in 289 s. As received, A is 1280x720 px and B is
+1920x1080 px, both landscape. Turns are clockwise. Rows are the accepted item
+rows per repeat. Each header column gives the number of repeats with the field
+non-null, with the number equal to that photo's most common value in brackets.
+The table holds counts only, never values.
+
+| Photo | Prompt | Turn | Useful | Rows | Merchant | Date | Total | Currency |
+| --- | --- | ---: | --- | --- | --- | --- | --- | --- |
+| A | current | 0 | 3/3 | 0/0/0 | 3 (3) | 3 (3) | 3 (3) | 3 (3) |
+| A | current | 90 | 3/3 | 1/1/0 | 3 (3) | 3 (3) | 3 (3) | 3 (3) |
+| A | current | 180 | 3/3 | 1/1/1 | 3 (3) | 3 (3) | 3 (3) | 3 (3) |
+| A | current | 270 | 3/3 | 2/2/2 | 3 (3) | 3 (3) | 3 (3) | 3 (3) |
+| A | hint | 0 | 3/3 | 0/0/0 | 3 (3) | 3 (3) | 3 (3) | 3 (3) |
+| A | hint | 90 | 3/3 | 1/1/1 | 3 (3) | 3 (3) | 3 (3) | 3 (3) |
+| A | hint | 180 | 3/3 | 1/1/1 | 3 (3) | 3 (3) | 3 (3) | 3 (3) |
+| A | hint | 270 | 3/3 | 2/2/2 | 3 (3) | 3 (3) | 3 (3) | 3 (3) |
+| B | current | 0 | 3/3 | 1/0/0 | 3 (3) | 3 (3) | 3 (3) | 0 |
+| B | current | 90 | 3/3 | 1/2/1 | 3 (3) | 3 (3) | 3 (3) | 0 |
+| B | current | 180 | 3/3 | 1/1/1 | 3 (3) | 3 (3) | 2 (2) | 0 |
+| B | current | 270 | 3/3 | 2/2/1 | 3 (3) | 3 (3) | 3 (3) | 0 |
+| B | hint | 0 | 3/3 | 0/1/0 | 3 (3) | 3 (3) | 3 (2) | 0 |
+| B | hint | 90 | 3/3 | 0/1/0 | 3 (3) | 3 (3) | 3 (3) | 0 |
+| B | hint | 180 | 3/3 | 0/1/1 | 3 (3) | 3 (3) | 3 (3) | 0 |
+| B | hint | 270 | 3/3 | 2/2/2 | 3 (3) | 3 (3) | 3 (3) | 0 |
+
+1. A as received did not reproduce the empty result (0 of 3). Every call was
+   useful, with all four headers read and consistent, but none had item rows.
+2. A's best turn with the current prompt is 270: 2/2/2 rows against 0/0/0 as
+   received, with the same headers. It is consistently better on rows, not on headers.
+3. No. The hint leaves A as received at 0/0/0 rows, below A at 270. Headers are
+   equal in both.
+4. Yes, for B upright and B at 90. With the hint, B upright read one total that
+   differs from B's most common total (1 of 3), and B at 90 read fewer rows
+   (0/1/0 against 1/2/1). At the best turn, 270, the hint is not worse for
+   either photo, and no A cell is worse.
+
+This is agreement between readings of two photos, not accuracy, and not a
+statistic. Row counts are what the model returned, not the receipts' item
+counts, and there are no references. Raw evidence stays private.
