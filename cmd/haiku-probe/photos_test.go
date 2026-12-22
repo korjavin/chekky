@@ -23,7 +23,8 @@ func syntheticJPEG(t *testing.T, w, h int) []byte {
 func TestLoadPhotosAndPlan(t *testing.T) {
 	dir := t.TempDir()
 	a, b := syntheticJPEG(t, 24, 12), syntheticJPEG(t, 10, 20)
-	for name, data := range map[string][]byte{"a.jpg": a, "b.jpg": b, "c.png": []byte("not a jpeg")} {
+	wide := syntheticJPEG(t, 8001, 1)
+	for name, data := range map[string][]byte{"a.jpg": a, "b.jpg": b, "c.png": []byte("not a jpeg"), "wide.jpg": wide} {
 		if err := os.WriteFile(filepath.Join(dir, name), data, 0600); err != nil {
 			t.Fatal(err)
 		}
@@ -54,15 +55,36 @@ func TestLoadPhotosAndPlan(t *testing.T) {
 	}
 	wrong := entry("B", "b.jpg", a)
 	for name, list := range map[string]any{
-		"hash":     map[string]any{"reference_date": "2026-12-22", "photos": []any{entry("A", "a.jpg", a), wrong}},
-		"three":    map[string]any{"reference_date": "2026-12-22", "photos": []any{entry("A", "a.jpg", a), entry("B", "b.jpg", b), entry("C", "b.jpg", b)}},
-		"same id":  map[string]any{"reference_date": "2026-12-22", "photos": []any{entry("A", "a.jpg", a), entry("A", "b.jpg", b)}},
-		"not jpeg": map[string]any{"reference_date": "2026-12-22", "photos": []any{entry("A", "a.jpg", a), entry("B", "c.png", []byte("not a jpeg"))}},
-		"no date":  map[string]any{"photos": []any{entry("A", "a.jpg", a), entry("B", "b.jpg", b)}},
+		"hash":       map[string]any{"reference_date": "2026-12-22", "photos": []any{entry("A", "a.jpg", a), wrong}},
+		"three":      map[string]any{"reference_date": "2026-12-22", "photos": []any{entry("A", "a.jpg", a), entry("B", "b.jpg", b), entry("C", "b.jpg", b)}},
+		"same id":    map[string]any{"reference_date": "2026-12-22", "photos": []any{entry("A", "a.jpg", a), entry("A", "b.jpg", b)}},
+		"not jpeg":   map[string]any{"reference_date": "2026-12-22", "photos": []any{entry("A", "a.jpg", a), entry("B", "c.png", []byte("not a jpeg"))}},
+		"no date":    map[string]any{"photos": []any{entry("A", "a.jpg", a), entry("B", "b.jpg", b)}},
+		"private id": map[string]any{"reference_date": "2026-12-22", "photos": []any{entry("A", "a.jpg", a), entry("Shop.jpg", "b.jpg", b)}},
+		"8001 px":    map[string]any{"reference_date": "2026-12-22", "photos": []any{entry("A", "a.jpg", a), entry("B", "wide.jpg", wide)}},
 	} {
 		if _, _, _, err := loadPhotos(write(list)); err == nil {
 			t.Fatalf("%s: accepted", name)
 		}
+	}
+	// A readable-by-others photo, or a list inside a checkout, is refused.
+	if err := os.Chmod(filepath.Join(dir, "b.jpg"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, err := loadPhotos(good); err == nil {
+		t.Fatal("accepted a group/world-readable photo")
+	}
+	checkout := t.TempDir()
+	if err := os.WriteFile(filepath.Join(checkout, ".git"), []byte("gitdir: synthetic"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := os.ReadFile(good)
+	inside := filepath.Join(checkout, "photos.json")
+	if err := os.WriteFile(inside, raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, err := loadPhotos(inside); err == nil {
+		t.Fatal("accepted a list inside a checkout")
 	}
 }
 

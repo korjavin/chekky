@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -127,9 +128,31 @@ func planCells(photos []photo) []cell {
 	return cells
 }
 
+// privateInput reads a private file only from outside every checkout and only
+// when neither group nor others can read it.
+func privateInput(path string, limit int64) ([]byte, error) {
+	resolved, e := filepath.EvalSymlinks(path)
+	if e != nil {
+		return nil, errors.New("private_input_unavailable")
+	}
+	info, e := os.Stat(resolved)
+	if e != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0077 != 0 || insideCheckout(filepath.Dir(resolved)) {
+		return nil, errors.New("private_input_outside_checkout_0600_required")
+	}
+	return readBounded(resolved, limit)
+}
+
+// withinImageLimits mirrors the adapter's local photo limits
+// (internal/extraction/haiku/client.go: 10 MB base64-encoded, 8000 px), so a
+// variant that would fail locally is reported before any call, never resized.
+func withinImageLimits(b []byte) bool {
+	cfg, format, e := image.DecodeConfig(bytes.NewReader(b))
+	return e == nil && format == "jpeg" && cfg.Width <= 8000 && cfg.Height <= 8000 && base64.StdEncoding.EncodedLen(len(b)) <= 10_000_000
+}
+
 func loadPhotos(path string) (photoList, []photo, []byte, error) {
 	var l photoList
-	b, e := readBounded(path, 64*1024)
+	b, e := privateInput(path, 64*1024)
 	if e != nil {
 		return l, nil, nil, e
 	}
@@ -141,23 +164,33 @@ func loadPhotos(path string) (photoList, []photo, []byte, error) {
 	}
 	photos := []photo{}
 	seen := map[string]bool{}
-	for _, s := range l.Photos {
-		if s.ID == "" || seen[s.ID] || seen[s.SHA] {
-			return l, nil, nil, errors.New("distinct_photos_required")
+	for i, s := range l.Photos {
+		// Fixed public labels: a private filename or merchant never becomes an ID.
+		if s.ID != []string{"A", "B"}[i] || seen[s.SHA] {
+			return l, nil, nil, errors.New("photos_A_then_B_distinct_required")
 		}
-		seen[s.ID], seen[s.SHA] = true, true
-		img, e := readBounded(resolve(filepath.Dir(path), s.Path), 32*1024*1024)
-		if e != nil || hash(img) != s.SHA {
+		seen[s.SHA] = true
+		img, e := privateInput(resolve(filepath.Dir(path), s.Path), 32*1024*1024)
+		if e != nil {
+			return l, nil, nil, e
+		}
+		if hash(img) != s.SHA {
 			return l, nil, nil, errors.New("photo_hash_mismatch")
 		}
 		cfg, format, e := image.DecodeConfig(bytes.NewReader(img))
 		if e != nil || format != "jpeg" {
 			return l, nil, nil, errors.New("jpeg_photo_required")
 		}
+		if cfg.Width > 8000 || cfg.Height > 8000 {
+			return l, nil, nil, errors.New("photo_exceeds_image_limits")
+		}
 		p := photo{ID: s.ID, Width: cfg.Width, Height: cfg.Height, turned: map[int][]byte{}}
 		for _, deg := range photoRotations {
 			if p.turned[deg], e = rotateJPEG(img, deg); e != nil {
 				return l, nil, nil, e
+			}
+			if !withinImageLimits(p.turned[deg]) {
+				return l, nil, nil, fmt.Errorf("photo_%s_rotate_%d_exceeds_image_limits", s.ID, deg)
 			}
 		}
 		photos = append(photos, p)
@@ -251,7 +284,7 @@ func runPhotos(path, output string, budget time.Duration) error {
 	if e != nil {
 		return e
 	}
-	client, e := stashClient(ctx)
+	client, e := stashClient(ctx, "secrets/mouse-clean-28/anthropic-api-key")
 	if e != nil {
 		return e
 	}

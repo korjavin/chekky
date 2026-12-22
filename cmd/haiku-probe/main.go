@@ -155,13 +155,8 @@ func privateOutput(path string) (string, error) {
 	if e != nil {
 		return "", errors.New("output_parent_required")
 	}
-	for p := parent; ; p = filepath.Dir(p) {
-		if _, e := os.Lstat(filepath.Join(p, ".git")); e == nil {
-			return "", errors.New("output_inside_checkout")
-		}
-		if p == filepath.Dir(p) {
-			break
-		}
+	if insideCheckout(parent) {
+		return "", errors.New("output_inside_checkout")
 	}
 	abs = filepath.Join(parent, filepath.Base(abs))
 	if e = os.Mkdir(abs, 0700); e != nil {
@@ -169,6 +164,20 @@ func privateOutput(path string) (string, error) {
 	}
 	return abs, nil
 }
+
+// insideCheckout reports whether a symlink-resolved directory or any ancestor
+// holds .git (a directory, or a file for worktrees).
+func insideCheckout(dir string) bool {
+	for p := dir; ; p = filepath.Dir(p) {
+		if _, e := os.Lstat(filepath.Join(p, ".git")); e == nil {
+			return true
+		}
+		if p == filepath.Dir(p) {
+			return false
+		}
+	}
+}
+
 func writePrivate(dir, name string, v any) (string, error) {
 	b, e := json.MarshalIndent(v, "", "  ")
 	if e != nil {
@@ -244,11 +253,11 @@ func prepare(path string) (manifest, []haiku.Input, []byte, error) {
 // stashClient reads the key from the team stash into process memory only.
 // The client retains an immutable credential string until process exit;
 // memory-only handling is not a claim of secure memory erasure.
-func stashClient(ctx context.Context) (*haiku.Client, error) {
+func stashClient(ctx context.Context, name string) (*haiku.Client, error) {
 	// Capture stdout in memory only; never include stderr or the key in errors.
 	keyCtx, keyCancel := context.WithTimeout(ctx, 10*time.Second)
 	defer keyCancel()
-	key, e := exec.CommandContext(keyCtx, "kv", "get", "secrets/mouse-clean-28/anthropic-api-key").Output()
+	key, e := exec.CommandContext(keyCtx, "kv", "get", name).Output()
 	if e != nil || len(strings.TrimSpace(string(key))) == 0 {
 		return nil, errors.New("stash_credential_unavailable")
 	}
@@ -283,7 +292,7 @@ func run(path, output string, budget time.Duration) error {
 	if e != nil {
 		return e
 	}
-	client, e := stashClient(ctx)
+	client, e := stashClient(ctx, "secrets/chekky/anthropic-api-key") // the historical run's key name
 	if e != nil {
 		return e
 	}
