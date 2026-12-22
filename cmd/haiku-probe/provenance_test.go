@@ -93,9 +93,13 @@ func TestRunProvenanceBeforeCredentialOrInput(t *testing.T) {
 	}
 	t.Setenv("HAIKU_TEST_KV_MARKER", marker)
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
-	err := run(filepath.Join(dir, "missing-manifest.json"), filepath.Join(dir, "evidence"), time.Minute, options{mode: "items"})
-	if err == nil || (!strings.HasPrefix(err.Error(), "executable_") && !strings.HasPrefix(err.Error(), "checkout_provenance_")) {
-		t.Fatalf("provenance was not first: %v", err)
+	for _, err := range []error{
+		run(filepath.Join(dir, "missing-manifest.json"), filepath.Join(dir, "evidence"), time.Minute),
+		runPhotos(filepath.Join(dir, "missing-photos.json"), filepath.Join(dir, "evidence"), time.Minute),
+	} {
+		if err == nil || (!strings.HasPrefix(err.Error(), "executable_") && !strings.HasPrefix(err.Error(), "checkout_provenance_")) {
+			t.Fatalf("provenance was not first: %v", err)
+		}
 	}
 	if _, err := os.Stat(marker); !os.IsNotExist(err) {
 		t.Fatal("credential command executed before gate")

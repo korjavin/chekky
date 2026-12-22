@@ -1,10 +1,7 @@
 package main
 
 import (
-	"encoding/json"
-	"errors"
 	"math/big"
-	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -49,10 +46,6 @@ func accumulate(c *counts, s sample, r haiku.Result, err error) {
 		c.Partial++
 	case "empty":
 		c.Empty++
-	case "useful":
-		c.Useful++
-	case "unsupported":
-		c.Unsupported++
 	}
 	if r.Failure != nil {
 		c.FailureCodes[r.Failure.Code]++
@@ -150,74 +143,6 @@ func accumulate(c *counts, s sample, r haiku.Result, err error) {
 		}
 	}
 }
-
-// docResult is PRIVATE (headers); only summarize's booleans and counts are printed.
-type docResult struct {
-	Index         int                  `json:"index"`
-	Useful        bool                 `json:"useful"`
-	Matched       int                  `json:"matched"`
-	ReferenceRows int                  `json:"reference_rows"`
-	Headers       haiku.ReceiptHeaders `json:"headers"`
-}
-type docSummary struct {
-	Index         int    `json:"index"`
-	Class         string `json:"class"` // empty (not Useful), at_least_upright, worse
-	Matched       int    `json:"matched"`
-	ReferenceRows int    `json:"reference_rows"`
-	MerchantEqual bool   `json:"merchant_equals_upright"`
-	DateEqual     bool   `json:"date_equals_upright"`
-	TotalEqual    bool   `json:"total_equals_upright"`
-}
-type variantSummary struct {
-	Empty          int          `json:"documents_empty"`
-	AtLeastUpright int          `json:"documents_useful_at_least_upright"`
-	Worse          int          `json:"documents_useful_worse"`
-	Documents      []docSummary `json:"documents"`
-}
-
-func same(a, b *string) bool { return a == nil && b == nil || a != nil && b != nil && *a == *b }
-
-// summarize compares each document with the upright current-prompt control;
-// header equality with that control is the proxy, as there are no header labels.
-func summarize(docs, control []docResult) variantSummary {
-	v := variantSummary{Documents: []docSummary{}}
-	byIndex := map[int]docResult{}
-	for _, c := range control {
-		byIndex[c.Index] = c
-	}
-	for _, d := range docs {
-		c := byIndex[d.Index]
-		s := docSummary{Index: d.Index, Matched: d.Matched, ReferenceRows: d.ReferenceRows, MerchantEqual: same(d.Headers.Merchant, c.Headers.Merchant), DateEqual: same(d.Headers.Date, c.Headers.Date), TotalEqual: same(d.Headers.Total, c.Headers.Total)}
-		switch {
-		case !d.Useful:
-			s.Class = "empty"
-			v.Empty++
-		case d.Matched >= c.Matched:
-			s.Class = "at_least_upright"
-			v.AtLeastUpright++
-		default:
-			s.Class = "worse"
-			v.Worse++
-		}
-		v.Documents = append(v.Documents, s)
-	}
-	return v
-}
-
-// loadControl accepts only a complete upright current-prompt receipt run on the
-// same frozen manifest.
-func loadControl(dir, manifestSHA string) ([]docResult, error) {
-	b, e := readBounded(filepath.Join(dir, "report.json"), 64*1024*1024)
-	if e != nil {
-		return nil, errors.New("control_report_unavailable")
-	}
-	var c report
-	if json.Unmarshal(b, &c) != nil || c.Mode != "receipt" || c.Rotate != 0 || c.RotationHint || c.ManifestSHA != manifestSHA || c.Counts.Calls != 10 || len(c.Documents) != 10 {
-		return nil, errors.New("control_must_be_complete_upright_receipt_run")
-	}
-	return c.Documents, nil
-}
-
 func unresolvedRow(flags []string, i int) bool {
 	prefix := fmtItem(i)
 	for _, f := range flags {

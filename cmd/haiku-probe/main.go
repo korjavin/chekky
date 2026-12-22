@@ -61,8 +61,6 @@ type counts struct {
 	Complete                 int            `json:"complete_documents"`
 	Partial                  int            `json:"partial_documents"`
 	Empty                    int            `json:"empty_documents"`
-	Useful                   int            `json:"useful_documents,omitempty"`      // receipt mode
-	Unsupported              int            `json:"unsupported_documents,omitempty"` // receipt mode: local image limits
 	Candidates               int            `json:"candidate_rows"`
 	Extracted                int            `json:"extracted_rows"`
 	Rejected                 int            `json:"rejected_rows"`
@@ -104,30 +102,24 @@ type report struct {
 	CategoryAgreement         string               `json:"category_agreement"`
 	SpanAgreement             string               `json:"source_span_agreement"`
 	EvidenceSHA               []string             `json:"evidence_sha256"`
-	Mode                      string               `json:"mode,omitempty"`
-	Rotate                    int                  `json:"rotate_degrees_clockwise"`
-	RotationHint              bool                 `json:"rotation_hint"`
-	Documents                 []docResult          `json:"documents,omitempty"` // PRIVATE: headers
-}
-
-type options struct {
-	mode    string // items: historical ck-00h.12 operation; receipt: production ExtractReceipt
-	rotate  int
-	hint    bool
-	control string // private output directory of the upright current-prompt receipt run
 }
 
 func main() {
 	manifestPath := flag.String("manifest", "", "existing frozen ten-camera manifest")
 	output := flag.String("output", "", "NEW private output directory outside every git checkout")
+	photos := flag.String("photos", "", "ck-00h.30: private two-photo list (instead of -manifest); runs the 48-call orientation matrix")
 	budget := flag.Duration("budget", 12*time.Minute, "whole run deadline (at most 20m)")
-	var o options
-	flag.StringVar(&o.mode, "mode", "items", "items (historical) or receipt (production full-receipt path)")
-	flag.IntVar(&o.rotate, "rotate", 0, "receipt mode: turn each image clockwise by 0, 90, 180 or 270 degrees")
-	flag.BoolVar(&o.hint, "rotation-hint", false, "receipt mode: append the probe-only orientation sentence to the prompt")
-	flag.StringVar(&o.control, "control", "", "receipt mode: private output directory of the upright (-rotate 0, no hint) receipt run; required for every other variant")
 	flag.Parse()
-	if err := run(*manifestPath, *output, *budget, o); err != nil {
+	var err error
+	switch {
+	case *photos != "" && *manifestPath != "":
+		err = errors.New("manifest_or_photos_not_both")
+	case *photos != "":
+		err = runPhotos(*photos, *output, *budget)
+	default:
+		err = run(*manifestPath, *output, *budget)
+	}
+	if err != nil {
 		fmt.Fprintln(os.Stderr, "haiku-probe: "+err.Error())
 		os.Exit(1)
 	}
@@ -248,20 +240,34 @@ func prepare(path string) (manifest, []haiku.Input, []byte, error) {
 	}
 	return m, inputs, b, nil
 }
-func run(path, output string, budget time.Duration, o options) error {
+
+// stashClient reads the key from the team stash into process memory only.
+// The client retains an immutable credential string until process exit;
+// memory-only handling is not a claim of secure memory erasure.
+func stashClient(ctx context.Context) (*haiku.Client, error) {
+	// Capture stdout in memory only; never include stderr or the key in errors.
+	keyCtx, keyCancel := context.WithTimeout(ctx, 10*time.Second)
+	defer keyCancel()
+	key, e := exec.CommandContext(keyCtx, "kv", "get", "secrets/mouse-clean-28/anthropic-api-key").Output()
+	if e != nil || len(strings.TrimSpace(string(key))) == 0 {
+		return nil, errors.New("stash_credential_unavailable")
+	}
+	client, e := haiku.New(haiku.Options{APIKey: strings.TrimSpace(string(key))})
+	if e != nil {
+		return nil, errors.New("credential_invalid")
+	}
+	return client, nil
+}
+
+// stopCodes are scope-exposing auth/request errors; the caller escalates them
+// before changing the contract. No blind repeat calls or silent model fallback.
+func stopCode(f *haiku.Failure) bool {
+	return f != nil && (f.Code == "http_invalid_request" || f.Code == "http_auth" || f.Code == "http_permission" || f.Code == "http_not_found" || f.Code == "http_billing")
+}
+
+func run(path, output string, budget time.Duration) error {
 	if budget < time.Minute || budget > 20*time.Minute {
 		return errors.New("budget_out_of_range")
-	}
-	upright := o.mode == "receipt" && o.rotate == 0 && !o.hint
-	switch {
-	case o.mode != "items" && o.mode != "receipt":
-		return errors.New("mode_invalid")
-	case o.mode == "items" && (o.rotate != 0 || o.hint || o.control != ""):
-		return errors.New("items_mode_is_historical_only")
-	case o.rotate != 0 && o.rotate != 90 && o.rotate != 180 && o.rotate != 270:
-		return errors.New("rotate_angle")
-	case o.mode == "receipt" && upright != (o.control == ""):
-		return errors.New("control_required_for_non_upright_variant_only")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), budget)
 	defer cancel()
@@ -273,43 +279,15 @@ func run(path, output string, budget time.Duration, o options) error {
 	if e != nil {
 		return e
 	}
-	var control []docResult
-	if o.control != "" {
-		if control, e = loadControl(o.control, hash(manifestBytes)); e != nil {
-			return e
-		}
-	}
-	if o.mode == "receipt" {
-		// Each sent image is bound to its own hash, never the original sample's.
-		for i := range inputs {
-			img, e := rotateJPEG(inputs[i].Images[0].Bytes, o.rotate)
-			if e != nil {
-				return e
-			}
-			inputs[i].Images[0].Bytes = img
-			inputs[i].SourceSHA256 = hash(img)
-			inputs[i].PreprocessorVersion = preprocessorFor(o.rotate)
-		}
-	}
 	dir, e := privateOutput(output)
 	if e != nil {
 		return e
 	}
-	// Capture stdout in memory only; never include stderr or the key in errors.
-	keyCtx, keyCancel := context.WithTimeout(ctx, 10*time.Second)
-	defer keyCancel()
-	key, e := exec.CommandContext(keyCtx, "kv", "get", "secrets/mouse-clean-28/anthropic-api-key").Output()
-	if e != nil || len(strings.TrimSpace(string(key))) == 0 {
-		return errors.New("stash_credential_unavailable")
-	}
-	client, e := haiku.New(haiku.Options{APIKey: strings.TrimSpace(string(key))})
+	client, e := stashClient(ctx)
 	if e != nil {
-		return errors.New("credential_invalid")
+		return e
 	}
-	// The client retains an immutable credential string until process exit;
-	// memory-only handling is not a claim of secure memory erasure.
 	r := report{ManifestSHA: hash(manifestBytes), LabelsSHA: m.Annotation.LabelsSHA, AnnotationModel: m.Annotation.Model, AnnotationInstructionsSHA: m.Annotation.InstructionsSHA, FrozenAt: m.FrozenAt, StartedAt: time.Now().UTC(), ReferenceStatus: "provisional_machine_reference_not_certified_accuracy", CategoryAgreement: "unmeasured_no_labels", SpanAgreement: "unmeasured_no_labels", Counts: counts{FailureCodes: map[string]int{}}}
-	r.Mode, r.Rotate, r.RotationHint = o.mode, o.rotate, o.hint
 	r.Build = build
 	r.ExecutableProvenance = provenance
 	r.CheckoutRevision = provenance.CheckoutRevision
@@ -333,36 +311,14 @@ func run(path, output string, budget time.Duration, o options) error {
 		if ctx.Err() != nil {
 			break
 		}
-		var result haiku.Result
-		var evidence any
-		var callErr error
-		doc := docResult{Index: i + 1, ReferenceRows: len(m.Documents[i].Expected.Items)}
-		if o.mode == "receipt" {
-			call := client.ExtractReceipt
-			if o.hint {
-				call = client.ProbeExtractReceiptRotationHint
-			}
-			rr, err := call(ctx, in)
-			result, evidence, callErr = rr.Result, rr, err
-			doc.Useful, doc.Headers = rr.Useful(), rr.Headers
-		} else {
-			result, callErr = client.Extract(ctx, in)
-			evidence = result
-		}
-		h, e := writePrivate(dir, fmt.Sprintf("attempt-%02d.json", i+1), evidence)
+		result, callErr := client.Extract(ctx, in)
+		h, e := writePrivate(dir, fmt.Sprintf("attempt-%02d.json", i+1), result)
 		if e != nil {
 			return e
 		}
 		r.EvidenceSHA = append(r.EvidenceSHA, h)
-		before := r.Counts.Associated
 		accumulate(&r.Counts, m.Documents[i], result, callErr)
-		doc.Matched = r.Counts.Associated - before
-		if o.mode == "receipt" {
-			r.Documents = append(r.Documents, doc)
-		}
-		// Stop on scope-exposing auth/request errors; caller escalates them before
-		// changing the contract. No blind repeat calls or silent model fallback.
-		if result.Failure != nil && (result.Failure.Code == "http_invalid_request" || result.Failure.Code == "http_auth" || result.Failure.Code == "http_permission" || result.Failure.Code == "http_not_found" || result.Failure.Code == "http_billing") {
+		if stopCode(result.Failure) {
 			break
 		}
 	}
@@ -376,19 +332,7 @@ func run(path, output string, budget time.Duration, o options) error {
 	}
 	// Only aggregate counts reach the console. Private payloads stay in dir.
 	safe, _ := json.Marshal(r.Counts)
-	if o.mode == "receipt" {
-		if upright {
-			control = r.Documents
-		}
-		safe, _ = json.Marshal(map[string]any{"counts": r.Counts, "variant": summarize(r.Documents, control)})
-	}
 	fmt.Println(string(safe))
-	if o.mode == "receipt" {
-		if r.Counts.Calls != 10 {
-			return errors.New("live_contract_incomplete_see_private_evidence")
-		}
-		return nil
-	}
 	if r.Counts.Calls != 10 || r.Counts.Extracted == 0 {
 		return errors.New("live_contract_incomplete_see_private_evidence")
 	}
