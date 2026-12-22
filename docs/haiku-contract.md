@@ -436,3 +436,42 @@ rollout and saved-real-PDF/R2/restart evidence remain outstanding in ck-00h.24.
 The separate ck-00h.15 transient-retry evidence gap is not waived by this work.
 Replay, tuning/quality experiments and other deployment qualifications retain
 their own scope.
+
+## Orientation probe, 2026-12-22 (ck-00h.30)
+
+The owner had no frozen ten, so `go run . -photos <private list> -output <new
+private dir> -budget 20m` reads only the owner's two photos: A, which got the
+cannot-read reply, and B. It runs them through the production `ExtractReceipt` path.
+The list names two JPEGs by SHA-256. List and photos must be private (no
+group/other bits) and outside every checkout. The run covers 8 variants
+(current prompt or the probe-only hint, at 0/90/180/270 degrees clockwise) x 2
+photos x 3 repeats, a hard cap of 48 calls in one process. It uses the same
+provenance, output, stash-in-memory and no-retry gates as above.
+Turned copies are re-encoded at JPEG quality 95 with no EXIF, hashed as sent,
+and labelled `probe-rotate-<deg>-v1`. They are checked against the local image
+limits before any call. 0 sends the original bytes. The hint uses its own
+prompt version, `probe-receipt-rotation-hint-v1`; production persistence rejects
+it, and `receiptPrompt`/`haiku-receipt-v1` are unchanged.
+
+The single run at checkout `ba39718` (`verified_go_run_checkout`) made 48 calls,
+with 0 failures and 0 unattempted. Model `claude-haiku-5-5` was requested and
+returned, and every call ended `end_turn`. Usage was 157,752 input and 48,112
+output tokens, about $0.040, in 289 s. As received, both photos are landscape.
+Accepted item rows per repeat:
+
+| Photo | Prompt | 0 | 90 | 180 | 270 |
+| --- | --- | --- | --- | --- | --- |
+| A | current | 0/0/0 | 1/1/0 | 1/1/1 | 2/2/2 |
+| A | hint | 0/0/0 | 1/1/1 | 1/1/1 | 2/2/2 |
+| B | current | 1/0/0 | 1/2/1 | 1/1/1 | 2/2/1 |
+| B | hint | 0/1/0 | 0/1/0 | 0/1/1 | 2/2/2 |
+
+All 48 results were useful. A as received read all four headers in 3 of 3
+calls, consistently, but no item rows: the empty result did not reproduce. Both photos read most
+rows turned 270 degrees clockwise. The hint did not lift A as received above
+0 rows, and it was not worse at 270. For B it changed one upright total (1 of
+3) and fewer rows at 90. The full per-cell header table and the answers are in
+the ck-00h.29 work topic.
+This is agreement between readings of two photos, not accuracy, and not a
+statistic. Row counts are what the model returned, not the receipts' item
+counts, and there are no references. Raw evidence stays private.
