@@ -74,16 +74,31 @@ func TestLoadPhotosAndPlan(t *testing.T) {
 	if _, _, _, err := loadPhotos(good); err == nil {
 		t.Fatal("accepted a group/world-readable photo")
 	}
+	if err := os.Chmod(filepath.Join(dir, "b.jpg"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, err := loadPhotos(good); err != nil {
+		t.Fatal("private photos refused again", err)
+	}
+	// Relative path from a nested launch directory, as with go run . in cmd/haiku-probe.
 	checkout := t.TempDir()
+	nested := filepath.Join(checkout, "cmd", "haiku-probe")
+	if err := os.MkdirAll(nested, 0700); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.WriteFile(filepath.Join(checkout, ".git"), []byte("gitdir: synthetic"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	raw, _ := os.ReadFile(good)
-	inside := filepath.Join(checkout, "photos.json")
-	if err := os.WriteFile(inside, raw, 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(nested, "photos.json"), raw, 0600); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, _, err := loadPhotos(inside); err == nil {
+	wd, _ := os.Getwd()
+	if err := os.Chdir(nested); err != nil {
+		t.Fatal(err)
+	}
+	defer os.Chdir(wd)
+	if _, _, _, err := loadPhotos("photos.json"); err == nil {
 		t.Fatal("accepted a list inside a checkout")
 	}
 }

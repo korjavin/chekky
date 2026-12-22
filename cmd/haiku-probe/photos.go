@@ -131,7 +131,12 @@ func planCells(photos []photo) []cell {
 // privateInput reads a private file only from outside every checkout and only
 // when neither group nor others can read it.
 func privateInput(path string, limit int64) ([]byte, error) {
-	resolved, e := filepath.EvalSymlinks(path)
+	// Absolute first: a relative EvalSymlinks result stops the ancestor walk at ".".
+	abs, e := filepath.Abs(path)
+	if e != nil {
+		return nil, errors.New("private_input_unavailable")
+	}
+	resolved, e := filepath.EvalSymlinks(abs)
 	if e != nil {
 		return nil, errors.New("private_input_unavailable")
 	}
